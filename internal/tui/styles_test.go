@@ -281,18 +281,9 @@ func TestViewDiffWithFileTree(t *testing.T) {
 	a.height = 30
 
 	// 设置 diff 树
-	a.diffTree = &DiffTree{
-		Files: []FileDiff{
-			{Path: "file1.go", IsNew: true, Content: "+line1\n+line2"},
-		},
-	}
-	a.diffTree.Tree = &DiffNode{
-		Name:  "",
-		IsDir: true,
-		Children: []*DiffNode{
-			{Name: "file1.go", IsDir: false, File: &a.diffTree.Files[0]},
-		},
-	}
+	a.diffTree = BuildDiffTree([]FileDiff{
+		{Path: "file1.go", IsNew: true, Content: "+line1\n+line2"},
+	})
 	a.diffFileIdx = 0
 	a.diffContent = "+line1\n+line2"
 	a.diffViewport.SetContent(a.diffContent)

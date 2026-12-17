@@ -2,7 +2,6 @@ package tui
 
 import (
 	"cmp"
-	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -189,7 +188,7 @@ func buildTree(files []FileDiff) *DiffNode {
 
 // addPathToTree adds a file to the tree structure
 func addPathToTree(root *DiffNode, file *FileDiff) {
-	parts := strings.Split(file.Path, string(filepath.Separator))
+	parts := strings.Split(file.Path, "/")
 	current := root
 
 	for i, part := range parts {
@@ -278,7 +277,7 @@ func (dt *DiffTree) GetFileContent(path string) string {
 
 // GetFileByIndex returns the file at the given index in the flattened list
 func (dt *DiffTree) GetFileByIndex(idx int) *FileDiff {
-	if idx < 0 || idx >= len(dt.Files) {
+	if idx < 0 || idx >= len(dt.FileList) {
 		return nil
 	}
 	path := dt.FileList[idx]

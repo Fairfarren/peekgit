@@ -119,7 +119,7 @@ func Test_窗口改变_设置差异窗口尺寸(t *testing.T) {
 
 	a.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 
-	if a.diffViewport.Width != 98 || a.diffViewport.Height != 26 {
+	if a.diffViewport.Width != 64 || a.diffViewport.Height != 25 {
 		t.Fatalf("窗口 = %dx%d", a.diffViewport.Width, a.diffViewport.Height)
 	}
 }
@@ -152,7 +152,7 @@ func Test_打开差异_仅PR且列表非空时加载(t *testing.T) {
 
 			_, cmd := a.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
 
-			got := a.screen == screenDiff && a.diffLoading && cmd != nil && a.diffViewport.Width == 98 && a.diffViewport.Height == 26
+			got := a.screen == screenDiff && a.diffLoading && cmd != nil && a.diffViewport.Width == 64 && a.diffViewport.Height == 25
 			if got != tc.want {
 				t.Fatalf("差异窗口是否加载 = %v，期望 %v", got, tc.want)
 			}
@@ -281,7 +281,9 @@ func Test_筛选收缩_选择回到最后匹配仓库(t *testing.T) {
 	a := fixtureApp()
 	a.screen = screenHome
 	a.selectedIndex = 9
-	a.filterText = "ta"
+	a.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
+	a.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("ta")})
+	a.Update(tea.KeyMsg{Type: tea.KeyEnter})
 
 	view := a.View()
 
@@ -306,12 +308,11 @@ func Test_错误仓库_差异命令返回错误(t *testing.T) {
 func Test_差异渲染_双栏窗口内部尺寸(t *testing.T) {
 	a := fixtureApp()
 	a.screen = screenDiff
-	a.width = 120
-	a.height = 20
+	a.Update(tea.WindowSizeMsg{Width: 120, Height: 20})
 
 	a.View()
 
-	if a.diffViewport.Width != 78 || a.diffViewport.Height != 16 {
+	if a.diffViewport.Width != 78 || a.diffViewport.Height != 15 {
 		t.Fatalf("差异内部尺寸 = %dx%d", a.diffViewport.Width, a.diffViewport.Height)
 	}
 }
@@ -331,8 +332,7 @@ func Test_单行差异窗口_仅显示返回操作(t *testing.T) {
 func Test_简单差异窗口_保留正文与底部操作(t *testing.T) {
 	a := fixtureApp()
 	a.screen = screenDiff
-	a.width = 60
-	a.height = 6
+	a.Update(tea.WindowSizeMsg{Width: 60, Height: 6})
 	a.diffViewport.SetContent("第一行\n第二行\n第三行\n第四行\n第五行")
 
 	got := a.View()

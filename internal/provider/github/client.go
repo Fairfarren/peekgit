@@ -84,6 +84,25 @@ func ResolveToken(ctx context.Context) string {
 
 func (c *Client) Authenticated() bool { return c.auth && c.client != nil }
 
+func (c *Client) InvalidateRepo(owner string, repo string) {
+	cacheKey := owner + "/" + repo
+	if c.prCache != nil {
+		c.prCache.Delete(cacheKey)
+	}
+	if c.issueCache != nil {
+		c.issueCache.Delete(cacheKey)
+	}
+}
+
+func (c *Client) InvalidateAccount() {
+	if c.myPRCache != nil {
+		c.myPRCache.Clear()
+	}
+	if c.myIssueCache != nil {
+		c.myIssueCache.Clear()
+	}
+}
+
 func (c *Client) ListPRs(ctx context.Context, owner string, repo string) ([]model.PullRequestItem, error) {
 	if !c.Authenticated() {
 		return nil, ErrUnauthenticated

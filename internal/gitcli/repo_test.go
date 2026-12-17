@@ -3,6 +3,8 @@ package gitcli
 import (
 	"context"
 	"errors"
+	"os/exec"
+	"slices"
 	"testing"
 
 	"github.com/Fairfarren/peekgit/internal/model"
@@ -43,9 +45,18 @@ func TestParseOwnerRepo(t *testing.T) {
 		ok    bool
 	}{
 		{"git@github.com:fair/peek.git", "fair", "peek", true},
+		{"git@GitHub.COM:fair/peek.git", "fair", "peek", true},
+		{"ssh://git@github.com/fair/peek.git", "fair", "peek", true},
+		{"ssh://github.com/fair/peek", "fair", "peek", true},
 		{"https://github.com/fair/peek.git", "fair", "peek", true},
-		{"https://github.com/fair/peek/", "fair", "peek", true},
+		{"https://user@github.com/fair/peek/", "fair", "peek", true},
+		{"http://github.com/fair/peek.git", "fair", "peek", true},
+		{"git://github.com/fair/peek.git", "fair", "peek", true},
+		{"ftp://github.com/fair/peek.git", "", "", false},
+		{"https://github.com/onlyowner", "", "", false},
+		{"git@github.com", "", "", false},
 		{"ssh://example.com/a/b", "", "", false},
+		{"git@gitlab.com:a/b.git", "", "", false},
 	}
 
 	for _, tc := range cases {
@@ -385,8 +396,8 @@ func TestNewCLI(t *testing.T) {
 }
 
 func TestOSExecutor(t *testing.T) {
-	exec := osExecutor{}
-	out, err := exec.Run(context.Background(), "", "version")
+	ex := osExecutor{}
+	out, err := ex.Run(context.Background(), "", "version")
 	if err != nil {
 		t.Fatalf("git version failed: %v", err)
 	}
@@ -397,15 +408,30 @@ func TestOSExecutor(t *testing.T) {
 	// Case: cancelled context produces err with empty stderr
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err = exec.Run(ctx, "", "version")
+	_, err = ex.Run(ctx, "", "version")
 	if err == nil {
 		t.Fatal("expected error for canceled context, got nil")
 	}
 
 	// Case: git error producing stderr
-	_, err = exec.Run(context.Background(), "", "invalid-git-subcommand-12345")
+	_, err = ex.Run(context.Background(), "", "invalid-git-subcommand-12345")
 	if err == nil {
 		t.Fatal("expected error for invalid command, got nil")
+	}
+
+	// Case: GIT_TERMINAL_PROMPT=0 is injected
+	origRun := runGitCommand
+	t.Cleanup(func() { runGitCommand = origRun })
+	var capturedEnv []string
+	runGitCommand = func(cmd *exec.Cmd) error {
+		capturedEnv = append([]string(nil), cmd.Env...)
+		return nil
+	}
+	if _, err := ex.Run(context.Background(), "", "status"); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !slices.Contains(capturedEnv, "GIT_TERMINAL_PROMPT=0") {
+		t.Fatalf("缺少非交互环境变量 GIT_TERMINAL_PROMPT=0")
 	}
 }
 

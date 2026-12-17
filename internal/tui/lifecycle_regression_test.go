@@ -52,7 +52,7 @@ func Test_初始化_按配置安排定时与工作区刷新(t *testing.T) {
 	}{
 		{"空配置", false, false, []string{"刷新间隔:5m0s", "spinner.TickMsg", "配置间隔:2s"}},
 		{"常规工作区", false, true, []string{"刷新间隔:5m0s", "spinner.TickMsg", "配置间隔:2s", "tui.workspaceCheckDoneMsg"}},
-		{"扫描工作区", true, true, []string{"刷新间隔:5m0s", "spinner.TickMsg", "tui.workspaceCheckDoneMsg", "tui.refreshDoneMsg"}},
+		{"扫描工作区", true, true, []string{"刷新间隔:5m0s", "spinner.TickMsg", "tui.refreshDoneMsg"}},
 		{"扫描空配置", true, false, []string{"刷新间隔:5m0s", "spinner.TickMsg"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

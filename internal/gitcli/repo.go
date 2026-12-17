@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -31,6 +32,7 @@ type osExecutor struct{}
 func (o osExecutor) Run(ctx context.Context, dir string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 	var out bytes.Buffer
 	var stderr bytes.Buffer
 	cmd.Stdout = &out
@@ -165,23 +167,41 @@ func ParseOwnerRepo(remoteURL string) (string, string, error) {
 	s := strings.TrimSpace(remoteURL)
 	s = strings.TrimSuffix(s, ".git")
 
-	if strings.HasPrefix(s, "git@github.com:") {
-		rest := strings.TrimPrefix(s, "git@github.com:")
-		parts := splitGitHubPath(rest)
-		if len(parts) >= 2 {
-			return parts[0], parts[1], nil
+	rest, ok := extractGitHubPath(s)
+	if !ok {
+		return "", "", errors.New("unsupported remote url")
+	}
+	parts := splitGitHubPath(rest)
+	if len(parts) < 2 {
+		return "", "", errors.New("unsupported remote url")
+	}
+	return parts[0], parts[1], nil
+}
+
+func extractGitHubPath(s string) (string, bool) {
+	if scheme, rest, ok := strings.Cut(s, "://"); ok {
+		switch strings.ToLower(scheme) {
+		case "https", "http", "ssh", "git":
+			return splitHostAndPath(rest, "/")
+		default:
+			return "", false
 		}
 	}
+	return splitHostAndPath(s, ":")
+}
 
-	if strings.HasPrefix(s, "https://github.com/") {
-		rest := strings.TrimPrefix(s, "https://github.com/")
-		parts := splitGitHubPath(rest)
-		if len(parts) >= 2 {
-			return parts[0], parts[1], nil
-		}
+func splitHostAndPath(hostAndPath, sep string) (string, bool) {
+	host, path, ok := strings.Cut(hostAndPath, sep)
+	if !ok {
+		return "", false
 	}
-
-	return "", "", errors.New("unsupported remote url")
+	if _, after, hasAt := strings.Cut(host, "@"); hasAt {
+		host = after
+	}
+	if !strings.EqualFold(host, "github.com") {
+		return "", false
+	}
+	return path, true
 }
 
 func splitGitHubPath(path string) []string {

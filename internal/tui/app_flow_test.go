@@ -367,8 +367,13 @@ func TestUpdateWorkspacesRefreshRemoteTabsWithR(t *testing.T) {
 
 	_, _ = a.updateWorkspaces(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'1'}})
 	_, cmd := a.updateWorkspaces(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}})
-	if cmd != nil {
-		t.Fatalf("expected no refresh command on workspace tab")
+	if cmd == nil || !a.workspaceChecking["default"] {
+		t.Fatalf("工作区页签按 r 应触发工作区检查")
+	}
+	a.workspaces = nil
+	_, cmdEmpty := a.updateWorkspaces(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}})
+	if cmdEmpty != nil {
+		t.Fatalf("无工作区时按 r 不应生成刷新命令")
 	}
 
 	_, _ = a.updateWorkspaces(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'2'}})

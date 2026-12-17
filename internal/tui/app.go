@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Fairfarren/peekgit/internal/config"
@@ -75,9 +76,14 @@ type remoteLoadedMsg struct {
 }
 
 type diffLoadedMsg struct {
+	seq     int
 	content string
 	files   []FileDiff
 	err     error
+}
+
+type browserErrMsg struct {
+	err error
 }
 
 type pullDoneMsg struct {
@@ -152,6 +158,7 @@ type App struct {
 	detailTab        tab
 	detailPRIdx      int
 	detailISIdx      int
+	detailLoading    bool
 	prList           []model.PullRequestItem
 	issues           []model.IssueItem
 	remoteErr        string
@@ -159,6 +166,7 @@ type App struct {
 	diffViewport viewport.Model
 	diffContent  string
 	diffLoading  bool
+	diffSeq      int
 	diffSearch   string
 	searchMode   bool
 	searchInput  string
@@ -227,10 +235,8 @@ func New(cfg config.Config) *App {
 func (a *App) Init() tea.Cmd {
 	cmds := []tea.Cmd{tickCmd(a.cfg.IntervalSec), a.spinner.Tick}
 	if !a.cfg.WorkspaceMode {
-		cmds = append(cmds, configWatchTickCmd())
-	}
-	cmds = append(cmds, a.workspaceCheckCmd())
-	if a.cfg.WorkspaceMode && len(a.workspaces) > 0 {
+		cmds = append(cmds, configWatchTickCmd(), a.workspaceCheckCmd())
+	} else if len(a.workspaces) > 0 {
 		cmds = append(cmds, a.refreshAllCmd())
 	}
 	if a.gh.Authenticated() {
@@ -285,8 +291,11 @@ func (a *App) handleLifecycleMsg(msg tea.Msg) (tea.Cmd, bool) {
 		a.width = m.Width
 		a.height = m.Height
 		a.recomputeGrid()
-		a.diffViewport.Width = max(20, a.width-2)
-		a.diffViewport.Height = max(5, a.height-4)
+		a.syncDiffViewportSize()
+		a.syncDiffLeftOffset()
+		return nil, true
+	case browserErrMsg:
+		a.errText = "打开链接失败: " + m.err.Error()
 		return nil, true
 	case tickMsg:
 		return a.handleTick(), true
@@ -365,7 +374,7 @@ func (a *App) handleRefreshDone(m refreshDoneMsg) tea.Cmd {
 	a.rebuildReposFromDirs(m.repos)
 	cmds := a.triggerRepoRefreshes(m.seq)
 	a.loading = a.repoRefreshPending > 0
-	a.selectedIndex = clamp(a.selectedIndex, 0, max(0, len(a.repos)-1))
+	a.selectedIndex = clamp(a.selectedIndex, 0, max(0, len(a.filteredRepos())-1))
 	a.recomputeGrid()
 	if len(cmds) == 0 {
 		return nil
@@ -427,6 +436,7 @@ func (a *App) handleRemoteLoaded(m remoteLoadedMsg) tea.Cmd {
 	if a.currentRepoPath() != m.repoPath {
 		return nil
 	}
+	a.detailLoading = false
 	a.prList = m.prs
 	a.issues = m.issues
 	a.remoteErr = m.remoteErr
@@ -435,6 +445,9 @@ func (a *App) handleRemoteLoaded(m remoteLoadedMsg) tea.Cmd {
 }
 
 func (a *App) handleDiffLoaded(m diffLoadedMsg) tea.Cmd {
+	if m.seq != a.diffSeq || a.screen != screenDiff {
+		return nil
+	}
 	a.diffLoading = false
 	if m.err != nil {
 		a.errText = m.err.Error()
@@ -450,21 +463,20 @@ func (a *App) handleDiffLoaded(m diffLoadedMsg) tea.Cmd {
 	a.diffFileIdx = 0
 	a.diffLeftOffset = 0
 	a.diffFocusLeft = true
+	a.syncDiffViewportSize()
+	a.syncDiffLeftOffset()
 	a.setDiffViewportInitialContent(m.content)
 	a.setSearch(a.diffSearch)
 	return nil
 }
 
 func (a *App) setDiffViewportInitialContent(fallbackContent string) {
-	if len(a.diffTree.Files) > 0 {
-		content := a.diffTree.Files[0].Content
-		if content == "" {
-			content = "Diff 内容由于 PR 过大无法直接通过 API 获取，请在浏览器中查看。"
-		}
-		a.diffViewport.SetContent(colorizeDiff(content))
+	if a.diffTree != nil && len(a.diffTree.FileList) > 0 {
+		a.updateDiffContent()
 		return
 	}
 	a.diffViewport.SetContent(colorizeDiff(fallbackContent))
+	a.diffViewport.GotoTop()
 }
 
 func (a *App) handlePullDone(m pullDoneMsg) tea.Cmd {
@@ -474,7 +486,14 @@ func (a *App) handlePullDone(m pullDoneMsg) tea.Cmd {
 	} else {
 		a.errText = ""
 	}
-	return a.refreshAllCmd()
+	for _, repo := range a.repos {
+		if repo.Path == m.repoPath {
+			a.repoRefreshing[repo.Path] = true
+			a.repoRefreshPending++
+			return a.refreshRepoCmd(a.refreshSeq, repo.Name, repo.Path)
+		}
+	}
+	return nil
 }
 
 func (a *App) handlePullAllDone(m pullAllDoneMsg) tea.Cmd {
@@ -542,7 +561,11 @@ func (a *App) canRefreshAccountRemote() bool {
 }
 
 func (a *App) handleWorkspaceRefresh() tea.Cmd {
+	if a.startTab == startTabWorkspace {
+		return a.workspaceCheckCmd()
+	}
 	if a.canRefreshAccountRemote() {
+		a.gh.InvalidateAccount()
 		a.startLoading = true
 		a.startPRErr = ""
 		a.startIssueErr = ""
@@ -633,9 +656,11 @@ func (a *App) handleWorkspaceActionKey(key string) (tea.Cmd, bool) {
 			a.screen = screenDiff
 			a.diffSourceScreen = screenWorkspaces
 			a.diffLoading = true
-			a.diffViewport = viewport.New(max(20, a.width-2), max(5, a.height-4))
+			a.diffSeq++
+			a.diffViewport = viewport.New(20, 5)
+			a.syncDiffViewportSize()
 			pr := a.startPRs[a.startPRIdx]
-			return a.loadAccountPRDiffCmd(pr.RepoFull, pr.Number), true
+			return a.loadAccountPRDiffCmd(pr.RepoFull, pr.Number, a.diffSeq), true
 		}
 		return nil, true
 	case " ", "enter":
@@ -673,9 +698,7 @@ func (a *App) updateFilterInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "enter":
 		a.filterMode = false
 	case "backspace":
-		if len(a.filterText) > 0 {
-			a.filterText = a.filterText[:len(a.filterText)-1]
-		}
+		a.filterText = dropLastRune(a.filterText)
 	default:
 		if msg.Type == tea.KeyRunes {
 			a.filterText += string(msg.Runes)
@@ -695,9 +718,7 @@ func (a *App) updateSearchInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		a.diffSearch = a.searchInput
 		a.setSearch(a.diffSearch)
 	case "backspace":
-		if len(a.searchInput) > 0 {
-			a.searchInput = a.searchInput[:len(a.searchInput)-1]
-		}
+		a.searchInput = dropLastRune(a.searchInput)
 	default:
 		if msg.Type == tea.KeyRunes {
 			a.searchInput += string(msg.Runes)
@@ -734,36 +755,49 @@ func (a *App) handleHomeNavKey(key string, total int) bool {
 	return false
 }
 
-func (a *App) openSelectedRepoDetail(visible []model.RepoStatus) tea.Cmd {
+func clampedSelectedRepo(visible []model.RepoStatus, selectedIndex int) (int, model.RepoStatus, bool) {
 	if len(visible) == 0 {
+		return 0, model.RepoStatus{}, false
+	}
+	idx := clamp(selectedIndex, 0, len(visible)-1)
+	return idx, visible[idx], true
+}
+
+func (a *App) openSelectedRepoDetail(visible []model.RepoStatus) tea.Cmd {
+	idx, repo, ok := clampedSelectedRepo(visible, a.selectedIndex)
+	if !ok {
 		return nil
 	}
+	a.selectedIndex = idx
 	a.screen = screenDetail
 	a.detailTab = tabPR
 	a.detailPRIdx = 0
 	a.detailISIdx = 0
+	a.prList = nil
+	a.issues = nil
 	a.remoteErr = ""
-	return a.loadRemoteCmd(visible[a.selectedIndex])
+	a.detailLoading = true
+	return a.loadRemoteCmd(repo, false)
 }
 
 func (a *App) handleHomeGitAction(key string, visible []model.RepoStatus) tea.Cmd {
 	switch key {
 	case "f":
-		if len(visible) > 0 {
-			repo := visible[a.selectedIndex]
+		if _, repo, ok := clampedSelectedRepo(visible, a.selectedIndex); ok {
 			a.repoRefreshing[repo.Path] = true
-			return a.pullCurrentCmd()
+			return a.pullCurrentCmd(repo.Path)
 		}
 	case "F":
 		if len(a.repos) > 0 {
-			for _, repo := range a.repos {
+			paths := make([]string, len(a.repos))
+			for i, repo := range a.repos {
 				a.repoRefreshing[repo.Path] = true
+				paths[i] = repo.Path
 			}
-			return a.pullAllCmd()
+			return a.pullAllCmd(paths)
 		}
 	case "g":
-		if len(visible) > 0 {
-			repo := visible[a.selectedIndex]
+		if _, repo, ok := clampedSelectedRepo(visible, a.selectedIndex); ok {
 			return a.runLazygitCmd(repo.Path)
 		}
 	}
@@ -838,7 +872,8 @@ func (a *App) handleDetailActionKey(key string, current model.RepoStatus) (tea.C
 	switch key {
 	case "r":
 		if current.Name != "" {
-			return a.loadRemoteCmd(current), true
+			a.detailLoading = true
+			return a.loadRemoteCmd(current, true), true
 		}
 		return nil, true
 	case "o":
@@ -848,8 +883,10 @@ func (a *App) handleDetailActionKey(key string, current model.RepoStatus) (tea.C
 			a.screen = screenDiff
 			a.diffSourceScreen = screenDetail
 			a.diffLoading = true
-			a.diffViewport = viewport.New(max(20, a.width-2), max(5, a.height-4))
-			return a.loadPRDiffCmd(current, a.prList[a.detailPRIdx].Number), true
+			a.diffSeq++
+			a.diffViewport = viewport.New(20, 5)
+			a.syncDiffViewportSize()
+			return a.loadPRDiffCmd(current, a.prList[a.detailPRIdx].Number, a.diffSeq), true
 		}
 		return nil, true
 	}
@@ -898,24 +935,29 @@ func (a *App) handleDiffGlobalKey(key string, isSimpleMode bool) bool {
 }
 
 func (a *App) handleDiffLeftPanelKey(key string) {
-	fileCount := len(a.diffTree.Files)
+	if a.diffTree == nil {
+		return
+	}
+	fileCount := len(a.diffTree.FileList)
 	switch key {
 	case "up", "k":
 		if a.diffFileIdx > 0 {
 			a.diffFileIdx--
 			a.updateDiffContent()
+			a.syncDiffLeftOffset()
 		}
 	case "down", "j":
 		if a.diffFileIdx < fileCount-1 {
 			a.diffFileIdx++
 			a.updateDiffContent()
+			a.syncDiffLeftOffset()
 		}
 	}
 }
 
 func (a *App) updateDiff(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
-	isSimpleMode := a.height < 10 || a.width < 69
+	isSimpleMode := a.isDiffSimpleMode()
 
 	if a.handleDiffGlobalKey(key, isSimpleMode) {
 		return a, nil
@@ -947,6 +989,7 @@ func (a *App) updateDiffContent() {
 	} else {
 		a.diffViewport.SetContent(colorizeDiff(a.diffContent))
 	}
+	a.diffViewport.GotoTop()
 }
 
 func (a *App) View() string {
@@ -1226,20 +1269,14 @@ func (a *App) loadAccountRemoteCmd() tea.Cmd {
 }
 
 func (a *App) openWorkspaceTabCurrentURLCmd() tea.Cmd {
-	return func() tea.Msg {
-		url := ""
-		if a.startTab == startTabPR && len(a.startPRs) > 0 {
-			url = a.startPRs[a.startPRIdx].HTMLURL
-		}
-		if a.startTab == startTabIssue && len(a.startIssues) > 0 {
-			url = a.startIssues[a.startIssueIdx].HTMLURL
-		}
-		if url == "" {
-			return nil
-		}
-		_ = openBrowser(url)
-		return nil
+	url := ""
+	if a.startTab == startTabPR && len(a.startPRs) > 0 {
+		url = a.startPRs[a.startPRIdx].HTMLURL
 	}
+	if a.startTab == startTabIssue && len(a.startIssues) > 0 {
+		url = a.startIssues[a.startIssueIdx].HTMLURL
+	}
+	return openURLCmd(url)
 }
 
 func (a *App) buildHomeHeaderLines() []string {
@@ -1280,13 +1317,13 @@ func (a *App) buildHomeHelpText() string {
 		HelpKeyStyle.Render("q/ESC") + HelpDescStyle.Render(" 返回")
 }
 
-func (a *App) buildRepoCardsRows(repos []model.RepoStatus, columns int) []string {
+func (a *App) buildRepoCardsRows(repos []model.RepoStatus, columns int, selectedIdx int) []string {
 	rows := make([]string, 0)
 	index := 0
 	for group := range slices.Chunk(repos, columns) {
 		cards := make([]string, 0, len(group))
 		for _, repo := range group {
-			cards = append(cards, a.renderCard(repo, index == a.selectedIndex))
+			cards = append(cards, a.renderCard(repo, index == selectedIdx))
 			index++
 		}
 		if len(cards) == 1 {
@@ -1320,8 +1357,9 @@ func (a *App) viewHome() string {
 		return composeWithFooter(a.height, bodyLines, help)
 	}
 
-	rows := a.buildRepoCardsRows(repos, columns)
-	visibleRows := visibleCardRows(rows, cardWindow{height: a.height - len(headerLines) - 2, selectedRow: a.selectedIndex / columns})
+	selectedIdx := clamp(a.selectedIndex, 0, len(repos)-1)
+	rows := a.buildRepoCardsRows(repos, columns, selectedIdx)
+	visibleRows := visibleCardRows(rows, cardWindow{height: a.height - len(headerLines) - 2, selectedRow: selectedIdx / columns})
 	bodyLines := append(headerLines, visibleRows...)
 	return composeWithFooter(a.height, bodyLines, help)
 }
@@ -1361,7 +1399,7 @@ func (a *App) renderCard(repo model.RepoStatus, selected bool) string {
 
 func (a *App) buildDetailHeaderLines(repo model.RepoStatus) []string {
 	header := titleStyle.Render(repo.Name)
-	if a.loading {
+	if a.detailLoading {
 		header += "  " + a.spinner.View() + " 刷新中..."
 	}
 	header += " " +
@@ -1405,6 +1443,9 @@ func (a *App) buildDetailHelpText() string {
 
 func (a *App) buildDetailPRListLines(listHeight int) []string {
 	if len(a.prList) == 0 {
+		if a.detailLoading {
+			return []string{a.spinner.View() + " 加载中..."}
+		}
 		return []string{"暂无 PR"}
 	}
 	idWidth := maxPRNumberWidthDetail(a.prList)
@@ -1428,6 +1469,9 @@ func (a *App) buildDetailPRListLines(listHeight int) []string {
 
 func (a *App) buildDetailIssueListLines(listHeight int) []string {
 	if len(a.issues) == 0 {
+		if a.detailLoading {
+			return []string{a.spinner.View() + " 加载中..."}
+		}
 		return []string{"暂无 Issues"}
 	}
 	idWidth := maxIssueNumberWidthDetail(a.issues)
@@ -1475,8 +1519,11 @@ func (a *App) calculateDiffPanelDimensions() (int, int, int) {
 }
 
 func (a *App) currentDiffFilePath() string {
-	if a.diffTree != nil && a.diffFileIdx >= 0 && a.diffFileIdx < len(a.diffTree.Files) {
-		return a.diffTree.Files[a.diffFileIdx].Path
+	if a.diffTree == nil {
+		return ""
+	}
+	if file := a.diffTree.GetFileByIndex(a.diffFileIdx); file != nil {
+		return file.Path
 	}
 	return ""
 }
@@ -1484,10 +1531,7 @@ func (a *App) currentDiffFilePath() string {
 func (a *App) renderDiffRightPanel(rightWidth, contentHeight int, currentFile string) string {
 	rightTitle := " Diff "
 	if currentFile != "" {
-		displayName := currentFile
-		if len(displayName) > rightWidth-10 {
-			displayName = "..." + displayName[len(displayName)-(rightWidth-13):]
-		}
+		displayName := truncateLeftWithEllipsis(currentFile, max(1, rightWidth-10))
 		rightTitle = diffMetaStyle.Render(" " + displayName + " ")
 	}
 	return getBorderStyle(!a.diffFocusLeft).
@@ -1521,6 +1565,32 @@ func (a *App) buildDiffHelpText(fileCount int) string {
 		cursorStyle.Render("●") + HelpDescStyle.Render(fmt.Sprintf(" %d files", fileCount))
 }
 
+func (a *App) isDiffSimpleMode() bool {
+	return a.height < 10 || a.width < 69
+}
+
+func (a *App) syncDiffViewportSize() {
+	if a.isDiffSimpleMode() {
+		a.diffViewport.Width = max(20, a.width-2)
+		a.diffViewport.Height = max(0, a.height-2)
+		return
+	}
+	_, rightWidth, contentHeight := a.calculateDiffPanelDimensions()
+	a.diffViewport.Width = max(20, rightWidth-2)
+	a.diffViewport.Height = max(1, contentHeight-1)
+}
+
+func (a *App) syncDiffLeftOffset() {
+	if a.isDiffSimpleMode() || !a.hasDiffTreeFiles() {
+		a.diffLeftOffset = 0
+		return
+	}
+	_, _, contentHeight := a.calculateDiffPanelDimensions()
+	treeLines := a.collectDiffTreeLines()
+	selectedLineIdx := findSelectedFileLine(treeLines, a.diffFileIdx)
+	a.diffLeftOffset = calculateFileTreeOffset(a.diffLeftOffset, len(treeLines), max(1, contentHeight-1), selectedLineIdx)
+}
+
 func (a *App) viewDiff() string {
 	if a.diffLoading {
 		return a.spinner.View() + " 加载 diff 中..."
@@ -1528,14 +1598,11 @@ func (a *App) viewDiff() string {
 	if a.height <= 1 {
 		return HelpKeyStyle.Render("[q]") + HelpDescStyle.Render(" 返回")
 	}
-	if a.height < 10 || a.width < 69 {
+	if a.isDiffSimpleMode() {
 		return a.viewDiffSimple()
 	}
 
 	leftWidth, rightWidth, contentHeight := a.calculateDiffPanelDimensions()
-	a.diffViewport.Width = max(20, rightWidth-2)
-	a.diffViewport.Height = contentHeight
-
 	currentFile := a.currentDiffFilePath()
 	leftPanel := a.renderDiffLeftPanel(leftWidth, contentHeight)
 	rightPanel := a.renderDiffRightPanel(rightWidth, contentHeight, currentFile)
@@ -1746,13 +1813,15 @@ func (a *App) viewDiffSimple() string {
 	help := HelpKeyStyle.Render("ctrl+u/d") + HelpDescStyle.Render(" 滚动  ") + HelpKeyStyle.Render("[q]") + HelpDescStyle.Render(" 返回")
 
 	headerLines := []string{header}
-
-	// 动态调整 viewport 高度
-	vHeight := max(0, a.height-len(headerLines)-1)
-	a.diffViewport.Height = vHeight
-
 	bodyLines := append(headerLines, strings.Split(a.diffViewport.View(), "\n")...)
 	return composeWithFooter(a.height, bodyLines, help)
+}
+
+func (a *App) collectDiffTreeLines() []treeLine {
+	var treeLines []treeLine
+	fileCounter := 0
+	a.buildTreeLines(a.diffTree.Tree, 0, &treeLines, &fileCounter)
+	return treeLines
 }
 
 // renderFileTree renders the file tree for the left panel with tree structure
@@ -1787,14 +1856,9 @@ func (a *App) renderFileTree(width, height int) string {
 		return labelDimStyle.Render(" 无文件变更")
 	}
 
-	var treeLines []treeLine
-	fileCounter := 0
-	a.buildTreeLines(a.diffTree.Tree, 0, &treeLines, &fileCounter)
-
-	selectedLineIdx := findSelectedFileLine(treeLines, a.diffFileIdx)
-	a.diffLeftOffset = calculateFileTreeOffset(a.diffLeftOffset, len(treeLines), height, selectedLineIdx)
-
-	return a.renderVisibleTreeLines(treeLines, a.diffLeftOffset, height, width)
+	treeLines := a.collectDiffTreeLines()
+	offset := clamp(a.diffLeftOffset, 0, max(0, len(treeLines)-height))
+	return a.renderVisibleTreeLines(treeLines, offset, height, width)
 }
 
 func calculateFileTreeOffset(currentOffset, totalLines, height, selectedLineIdx int) int {
@@ -1826,13 +1890,17 @@ func (a *App) buildTreeLines(node *DiffNode, indent int, lines *[]treeLine, file
 	}
 
 	if node.IsDir {
-		*lines = append(*lines, treeLine{
-			indent: indent,
-			name:   node.Name,
-			isDir:  true,
-		})
+		nextIndent := indent
+		if node.Name != "" {
+			*lines = append(*lines, treeLine{
+				indent: indent,
+				name:   node.Name,
+				isDir:  true,
+			})
+			nextIndent = indent + 1
+		}
 		for _, child := range node.Children {
-			a.buildTreeLines(child, indent+1, lines, fileCounter)
+			a.buildTreeLines(child, nextIndent, lines, fileCounter)
 		}
 	} else if node.File != nil {
 		idx := *fileCounter
@@ -1856,14 +1924,12 @@ func (a *App) renderTreeLine(tl treeLine, width int) string {
 }
 
 func renderDirTreeLine(indentStr, name string, width int) string {
-	plainText := indentStr + "📂 " + name + "/"
-	if lipgloss.Width(plainText) > width {
-		maxNameLen := width - len(indentStr) - 4
-		if maxNameLen > 0 {
-			plainText = indentStr + "📂 " + name[:maxNameLen-1] + "…/"
-		}
+	prefix := indentStr + "📂 "
+	avail := width - lipgloss.Width(prefix) - lipgloss.Width("/")
+	if avail <= 0 {
+		return TreeDirStyle.Render(prefix + name + "/")
 	}
-	return TreeDirStyle.Render(plainText)
+	return TreeDirStyle.Render(prefix + truncateWithEllipsis(name, avail) + "/")
 }
 
 func renderFileDiffTreeLine(tl treeLine, width int, isSelected, focusLeft bool) string {
@@ -1871,20 +1937,16 @@ func renderFileDiffTreeLine(tl treeLine, width int, isSelected, focusLeft bool) 
 	statusIcon := getFileStatusIcon(tl.file)
 	statsStr := getFileStatsStr(tl.file)
 
-	line := indentStr + " " + statusIcon + " " + tl.name
-	if statsStr != "" {
-		line += labelDimStyle.Render(statsStr)
+	prefixWidth := lipgloss.Width(indentStr) + 3
+	avail := width - prefixWidth - lipgloss.Width(statsStr)
+	name := tl.name
+	if avail > 3 {
+		name = truncateWithEllipsis(name, avail)
 	}
 
-	if lipgloss.Width(line) > width {
-		availableForName := width - lipgloss.Width(indentStr+" ") - lipgloss.Width(statsStr) - lipgloss.Width("+ ")
-		if availableForName > 3 {
-			truncatedName := tl.name[:availableForName-1] + "…"
-			line = indentStr + " " + statusIcon + " " + truncatedName
-			if statsStr != "" {
-				line += labelDimStyle.Render(statsStr)
-			}
-		}
+	line := indentStr + " " + statusIcon + " " + name
+	if statsStr != "" {
+		line += labelDimStyle.Render(statsStr)
 	}
 
 	if isSelected {
@@ -2030,7 +2092,7 @@ func dedupeRepoDirsByPath(repos []workspace.RepoDir) []workspace.RepoDir {
 	return out
 }
 
-func (a *App) loadRemoteCmd(repo model.RepoStatus) tea.Cmd {
+func (a *App) loadRemoteCmd(repo model.RepoStatus, forceRefresh bool) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
@@ -2038,6 +2100,9 @@ func (a *App) loadRemoteCmd(repo model.RepoStatus) tea.Cmd {
 		owner, rname, err := a.git.ParseOwnerRepoFromRemote(ctx, repo.Path)
 		if err != nil {
 			return remoteLoadedMsg{repoPath: repo.Path, remoteErr: "no-remote"}
+		}
+		if forceRefresh {
+			a.gh.InvalidateRepo(owner, rname)
 		}
 		prs, errPR := a.gh.ListPRs(ctx, owner, rname)
 		issues, errIssue := a.gh.ListIssues(ctx, owner, rname)
@@ -2078,36 +2143,36 @@ func (a *App) updateRepoOpenCounts(repoPath string, prOpen *int, issueOpen *int)
 	}
 }
 
-func (a *App) loadPRDiffCmd(repo model.RepoStatus, number int) tea.Cmd {
+func (a *App) loadPRDiffCmd(repo model.RepoStatus, number int, seq int) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		owner, rname, err := a.git.ParseOwnerRepoFromRemote(ctx, repo.Path)
 		if err != nil {
-			return diffLoadedMsg{err: err}
+			return diffLoadedMsg{seq: seq, err: err}
 		}
-		return a.fetchDiffOrFiles(ctx, owner, rname, number)
+		return a.fetchDiffOrFiles(ctx, owner, rname, number, seq)
 	}
 }
 
-func (a *App) loadAccountPRDiffCmd(repoFull string, number int) tea.Cmd {
+func (a *App) loadAccountPRDiffCmd(repoFull string, number int, seq int) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		parts := strings.Split(repoFull, "/")
 		if len(parts) != 2 {
-			return diffLoadedMsg{err: fmt.Errorf("invalid repo name: %s", repoFull)}
+			return diffLoadedMsg{seq: seq, err: fmt.Errorf("invalid repo name: %s", repoFull)}
 		}
-		return a.fetchDiffOrFiles(ctx, parts[0], parts[1], number)
+		return a.fetchDiffOrFiles(ctx, parts[0], parts[1], number, seq)
 	}
 }
 
-func (a *App) fetchDiffOrFiles(ctx context.Context, owner, repo string, number int) tea.Msg {
+func (a *App) fetchDiffOrFiles(ctx context.Context, owner, repo string, number int, seq int) tea.Msg {
 	diff, err := a.gh.PullRequestDiff(ctx, owner, repo, number)
 	if err != nil && errors.Is(err, ghprovider.ErrDiffTooLarge) {
 		ghFiles, err := a.gh.ListPRFiles(ctx, owner, repo, number)
 		if err != nil {
-			return diffLoadedMsg{err: err}
+			return diffLoadedMsg{seq: seq, err: err}
 		}
 		files := make([]FileDiff, 0, len(ghFiles))
 		for _, f := range ghFiles {
@@ -2125,29 +2190,35 @@ func (a *App) fetchDiffOrFiles(ctx context.Context, owner, repo string, number i
 			}
 			files = append(files, fd)
 		}
-		return diffLoadedMsg{files: files}
+		return diffLoadedMsg{seq: seq, files: files}
 	}
 	if err != nil {
-		return diffLoadedMsg{err: err}
+		return diffLoadedMsg{seq: seq, err: err}
 	}
-	return diffLoadedMsg{content: diff}
+	return diffLoadedMsg{seq: seq, content: diff}
+}
+
+func openURLCmd(url string) tea.Cmd {
+	if strings.TrimSpace(url) == "" {
+		return nil
+	}
+	return func() tea.Msg {
+		if err := openBrowser(url); err != nil {
+			return browserErrMsg{err: err}
+		}
+		return nil
+	}
 }
 
 func (a *App) openCurrentURLCmd() tea.Cmd {
-	return func() tea.Msg {
-		url := ""
-		if a.detailTab == tabPR && len(a.prList) > 0 {
-			url = a.prList[a.detailPRIdx].HTMLURL
-		}
-		if a.detailTab == tabIssue && len(a.issues) > 0 {
-			url = a.issues[a.detailISIdx].HTMLURL
-		}
-		if url == "" {
-			return nil
-		}
-		_ = openBrowser(url)
-		return nil
+	url := ""
+	if a.detailTab == tabPR && len(a.prList) > 0 {
+		url = a.prList[a.detailPRIdx].HTMLURL
 	}
+	if a.detailTab == tabIssue && len(a.issues) > 0 {
+		url = a.issues[a.detailISIdx].HTMLURL
+	}
+	return openURLCmd(url)
 }
 
 var runBrowserCommand = (*exec.Cmd).Run
@@ -2172,7 +2243,7 @@ func browserOpenCmdForOS(goos, url string) *exec.Cmd {
 
 func (a *App) currentRepo() model.RepoStatus {
 	filtered := a.filteredRepos()
-	if len(filtered) == 0 || a.selectedIndex >= len(filtered) {
+	if len(filtered) == 0 || a.selectedIndex < 0 || a.selectedIndex >= len(filtered) {
 		return model.RepoStatus{}
 	}
 	return filtered[a.selectedIndex]
@@ -2193,7 +2264,6 @@ func (a *App) filteredRepos() []model.RepoStatus {
 			out = append(out, r)
 		}
 	}
-	a.selectedIndex = min(a.selectedIndex, max(0, len(out)-1))
 	return out
 }
 
@@ -2370,30 +2440,43 @@ func emptyDash(v string) string {
 	return v
 }
 
-func (a *App) pullCurrentCmd() tea.Cmd {
+func (a *App) pullCurrentCmd(repoPath string) tea.Cmd {
 	return func() tea.Msg {
-		repo := a.currentRepo()
-		if repo.Path == "" {
+		if repoPath == "" {
 			return pullDoneMsg{err: errors.New("no repo selected")}
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		err := a.git.Pull(ctx, repo.Path)
-		return pullDoneMsg{repoPath: repo.Path, err: err}
+		err := a.git.Pull(ctx, repoPath)
+		return pullDoneMsg{repoPath: repoPath, err: err}
 	}
 }
 
-func (a *App) pullAllCmd() tea.Cmd {
+func (a *App) pullAllCmd(paths []string) tea.Cmd {
+	copied := append([]string(nil), paths...)
+	limit := max(1, a.cfg.Concurrency)
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		defer cancel()
+		errs := make([]error, len(copied))
+		sem := make(chan struct{}, limit)
+		var wg sync.WaitGroup
+		for i, p := range copied {
+			wg.Add(1)
+			go func(idx int, repoPath string) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancel()
+				errs[idx] = a.git.Pull(ctx, repoPath)
+			}(i, p)
+		}
+		wg.Wait()
 
 		completed := 0
 		failed := 0
 		var lastErr error
-
-		for _, repo := range a.repos {
-			if err := a.git.Pull(ctx, repo.Path); err != nil {
+		for _, err := range errs {
+			if err != nil {
 				failed++
 				lastErr = err
 			} else {
@@ -2402,6 +2485,36 @@ func (a *App) pullAllCmd() tea.Cmd {
 		}
 		return pullAllDoneMsg{completed: completed, failed: failed, lastErr: lastErr}
 	}
+}
+
+func dropLastRune(s string) string {
+	runes := []rune(s)
+	if len(runes) == 0 {
+		return ""
+	}
+	return string(runes[:len(runes)-1])
+}
+
+func truncateLeftWithEllipsis(s string, maxWidth int) string {
+	if maxWidth <= 0 {
+		return ""
+	}
+	if lipgloss.Width(s) <= maxWidth {
+		return s
+	}
+	if maxWidth == 1 {
+		return "…"
+	}
+	runes := []rune(s)
+	suffix := ""
+	for _, r := range slices.Backward(runes) {
+		next := string(r) + suffix
+		if lipgloss.Width(next) > maxWidth-1 {
+			break
+		}
+		suffix = next
+	}
+	return "…" + suffix
 }
 
 var lookPath = exec.LookPath

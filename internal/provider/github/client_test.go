@@ -691,3 +691,89 @@ func TestSearchAssigneeError(t *testing.T) {
 		t.Fatal("expected error on assignee search, got nil")
 	}
 }
+
+func Test_缓存失效_清库与账号缓存后触发新请求(t *testing.T) {
+	// 零值客户端下调用失效方法应安全无异常。
+	empty := &Client{}
+	empty.InvalidateRepo("o", "r")
+	empty.InvalidateAccount()
+
+	var prCalls, issueCalls, searchCalls int
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v3/user", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"login":"tester"}`))
+	})
+	mux.HandleFunc("/api/v3/repos/o/r/pulls", func(w http.ResponseWriter, _ *http.Request) {
+		prCalls++
+		_, _ = w.Write([]byte(`[{"number":1,"title":"pr","user":{"login":"u"}}]`))
+	})
+	mux.HandleFunc("/api/v3/repos/o/r/issues", func(w http.ResponseWriter, _ *http.Request) {
+		issueCalls++
+		_, _ = w.Write([]byte(`[{"number":2,"title":"is"}]`))
+	})
+	mux.HandleFunc("/api/v3/search/issues", func(w http.ResponseWriter, _ *http.Request) {
+		searchCalls++
+		_, _ = w.Write([]byte(`{"items":[]}`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	ghc, _ := gh.NewClient(nil).WithEnterpriseURLs(srv.URL+"/", srv.URL+"/")
+	c := NewWithClient(ghc)
+	ctx := context.Background()
+
+	if _, err := c.ListPRs(ctx, "o", "r"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ListIssues(ctx, "o", "r"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ListPRs(ctx, "o", "r"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ListIssues(ctx, "o", "r"); err != nil {
+		t.Fatal(err)
+	}
+	if prCalls != 1 || issueCalls != 1 {
+		t.Fatalf("预期命中缓存仅请求1次，实际 pr=%d issue=%d", prCalls, issueCalls)
+	}
+
+	c.InvalidateRepo("o", "r")
+	if _, err := c.ListPRs(ctx, "o", "r"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ListIssues(ctx, "o", "r"); err != nil {
+		t.Fatal(err)
+	}
+	if prCalls != 2 || issueCalls != 2 {
+		t.Fatalf("预期失效后重新请求，实际 pr=%d issue=%d", prCalls, issueCalls)
+	}
+
+	if _, err := c.ListMyPullRequests(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ListMyIssues(ctx); err != nil {
+		t.Fatal(err)
+	}
+	firstSearch := searchCalls
+	if _, err := c.ListMyPullRequests(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ListMyIssues(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if searchCalls != firstSearch {
+		t.Fatalf("预期账号缓存命中，searchCalls=%d first=%d", searchCalls, firstSearch)
+	}
+
+	c.InvalidateAccount()
+	if _, err := c.ListMyPullRequests(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ListMyIssues(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if searchCalls <= firstSearch {
+		t.Fatalf("预期账号缓存失效后重新搜索，searchCalls=%d first=%d", searchCalls, firstSearch)
+	}
+}
