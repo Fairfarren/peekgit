@@ -74,9 +74,9 @@ var (
 
 	TreeDirStyle = lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#1A8FA8", Dark: "#4FC3F7"}).Bold(true)
 
-	FileStatusNewStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#5FD97F"))
-	FileStatusDelStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#FF6B6B"))
-	FileStatusModStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#FFD700"))
+	FileStatusNewStyle = lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#1B8C3A", Dark: "#5FD97F"})
+	FileStatusDelStyle = lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#B83232", Dark: "#FF6B6B"})
+	FileStatusModStyle = lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#B8860B", Dark: "#FFD700"})
 )
 
 func renderSyncColored(state model.SyncState, ahead int, behind int) string {

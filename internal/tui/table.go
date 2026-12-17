@@ -68,13 +68,20 @@ func maxIDWidth[T any](items []T, number func(T) int) int {
 }
 
 func issueTableHeader(totalWidth int, idWidth int) string {
-	titleW, labelsW, updatedW := issueTableColumnWidths(totalWidth, idWidth)
-	return formatIssueTableRow(idWidth, titleW, labelsW, updatedW, "ID", "TITLE", "LABELS", "UPDATED")
+	return formatTableHeader(totalWidth, idWidth, "LABELS")
 }
 
-func prTableHeader(totalWidth int, idWidth int) string {
+func detailPRTableHeader(totalWidth int, idWidth int) string {
+	return formatTableHeader(totalWidth, idWidth, "AUTHOR")
+}
+
+func startPRTableHeader(totalWidth int, idWidth int) string {
+	return formatTableHeader(totalWidth, idWidth, "STATUS")
+}
+
+func formatTableHeader(totalWidth int, idWidth int, thirdCol string) string {
 	titleW, labelsW, updatedW := issueTableColumnWidths(totalWidth, idWidth)
-	return formatIssueTableRow(idWidth, titleW, labelsW, updatedW, "ID", "TITLE", "LABELS", "UPDATED")
+	return formatIssueTableRow(idWidth, titleW, labelsW, updatedW, "ID", "TITLE", thirdCol, "UPDATED")
 }
 
 func issueTableRow(totalWidth int, idWidth int, number int, title string, labels []string, updatedAt time.Time) string {
@@ -109,16 +116,25 @@ func prTableRow(totalWidth int, idWidth int, number int, title string, labels st
 	)
 }
 
+func ciIcon(ciStatus string) string {
+	switch strings.ToUpper(strings.TrimSpace(ciStatus)) {
+	case "SUCCESS":
+		return "✓"
+	case "FAILURE", "ERROR":
+		return "✗"
+	case "PENDING":
+		return "…"
+	default:
+		return "-"
+	}
+}
+
 func prStartLabelSummary(stateLabel string, ciStatus string) string {
 	state := strings.TrimSpace(stateLabel)
 	if state == "" {
 		state = "OPEN"
 	}
-	ci := strings.TrimSpace(ciStatus)
-	if ci == "" {
-		ci = "UNKNOWN"
-	}
-	return state + ", CI:" + ci
+	return state + " · " + ciIcon(ciStatus)
 }
 
 func renderSelectableLine(line string, selected bool) string {
@@ -135,14 +151,14 @@ func renderTableHeaderLine(line string) string {
 
 func issueTableColumnWidths(totalWidth int, idWidth int) (titleWidth int, labelsWidth int, updatedWidth int) {
 	totalWidth = max(40, totalWidth)
-	labelsWidth = 12
-	updatedWidth = 20
+	labelsWidth = 16
+	updatedWidth = 12
 	gapTotal := 6
 	titleWidth = totalWidth - idWidth - labelsWidth - updatedWidth - gapTotal
 
 	minTitle := 20
-	minLabels := 8
-	minUpdated := 16
+	minLabels := 10
+	minUpdated := 10
 
 	deficit := max(0, minTitle-titleWidth)
 	shift := min(deficit, labelsWidth-minLabels)
@@ -192,34 +208,27 @@ func truncateWithEllipsis(s string, maxWidth int) string {
 	return out + "…"
 }
 
-func formatPlural(val int, unit string) string {
-	if val <= 1 {
-		return "about 1 " + unit + " ago"
-	}
-	return fmt.Sprintf("about %d %ss ago", val, unit)
-}
-
 func formatRelativeTime(t time.Time, now time.Time) string {
 	if t.IsZero() {
 		return "-"
 	}
 	d := now.Sub(t).Abs()
 	if d < time.Minute {
-		return "just now"
+		return "刚刚"
 	}
 	if d < time.Hour {
-		return formatPlural(int(d/time.Minute), "minute")
+		return fmt.Sprintf("%d分钟前", int(d/time.Minute))
 	}
 	if d < 24*time.Hour {
-		return formatPlural(int(d/time.Hour), "hour")
+		return fmt.Sprintf("%d小时前", int(d/time.Hour))
 	}
 	if d < 30*24*time.Hour {
-		return formatPlural(int(d/(24*time.Hour)), "day")
+		return fmt.Sprintf("%d天前", int(d/(24*time.Hour)))
 	}
 	if d < 365*24*time.Hour {
-		return formatPlural(int(d/(30*24*time.Hour)), "month")
+		return fmt.Sprintf("%d个月前", int(d/(30*24*time.Hour)))
 	}
-	return formatPlural(int(d/(365*24*time.Hour)), "year")
+	return fmt.Sprintf("%d年前", int(d/(365*24*time.Hour)))
 }
 
 func emptyDash(v string) string {
@@ -229,12 +238,16 @@ func emptyDash(v string) string {
 	return v
 }
 
-func composeWithFooter(height int, bodyLines []string, footer string) string {
+func composeWithFooter(width int, height int, bodyLines []string, footer string) string {
 	if height <= 0 {
 		return ""
 	}
 
-	styledFooter := HelpBarStyle.Render(footer)
+	barStyle := HelpBarStyle
+	if width > 0 {
+		barStyle = barStyle.Width(width).MaxWidth(width).MaxHeight(1)
+	}
+	styledFooter := barStyle.Render(footer)
 
 	if height == 1 {
 		return styledFooter

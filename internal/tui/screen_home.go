@@ -9,6 +9,7 @@ import (
 	"github.com/Fairfarren/peekgit/internal/model"
 	"github.com/Fairfarren/peekgit/internal/workspace"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 )
 
 func (a *App) updateFilterInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -145,7 +146,7 @@ func (a *App) buildHomeHeaderLines() []string {
 	if 0 <= a.selectedWsIndex && a.selectedWsIndex < len(a.workspaces) {
 		wsName = a.workspaces[a.selectedWsIndex]
 	}
-	header := titleStyle.Render("Repo Monitor")
+	header := titleStyle.Render("PeekGit")
 	if wsName != "" {
 		header += "  " + wsPathStyle.Render(fmt.Sprintf("[%s]", wsName))
 	}
@@ -154,6 +155,7 @@ func (a *App) buildHomeHeaderLines() []string {
 		tokenState = tokenOKStyle.Render("token: github ✓")
 	}
 	lines := []string{header, tokenState}
+	lines = a.appendFilterStatusLine(lines)
 	if a.errText != "" {
 		lines = append(lines, ErrorBannerStyle.Render("⚠ "+a.errText))
 	}
@@ -163,10 +165,22 @@ func (a *App) buildHomeHeaderLines() []string {
 	return lines
 }
 
+func (a *App) appendFilterStatusLine(lines []string) []string {
+	if !a.filterMode && strings.TrimSpace(a.filterText) != "" {
+		filtered := len(a.filteredRepos())
+		return append(lines, searchInfoStyle.Render(fmt.Sprintf("过滤: %s (%d/%d)", strings.TrimSpace(a.filterText), filtered, len(a.repos))))
+	}
+	return lines
+}
+
 func (a *App) buildHomeHelpText() string {
 	if a.filterMode {
 		return searchInfoStyle.Render("过滤中: ") + a.filterText +
 			HelpDescStyle.Render("  (") + HelpKeyStyle.Render("Enter/ESC") + HelpDescStyle.Render(" 结束)")
+	}
+	exitDesc := " 返回"
+	if a.cfg.WorkspaceMode {
+		exitDesc = " 退出"
 	}
 	return HelpKeyStyle.Render("↑↓←→/hjkl") + HelpDescStyle.Render(" 选择  ") +
 		HelpKeyStyle.Render("Space") + HelpDescStyle.Render(" 进入  ") +
@@ -175,7 +189,7 @@ func (a *App) buildHomeHelpText() string {
 		HelpKeyStyle.Render("f") + HelpDescStyle.Render(" pull  ") +
 		HelpKeyStyle.Render("F") + HelpDescStyle.Render(" pull全部  ") +
 		HelpKeyStyle.Render("g") + HelpDescStyle.Render(" lazygit  ") +
-		HelpKeyStyle.Render("q/ESC") + HelpDescStyle.Render(" 返回")
+		HelpKeyStyle.Render("q/ESC") + HelpDescStyle.Render(exitDesc)
 }
 
 func (a *App) viewHome() string {
@@ -186,11 +200,11 @@ func (a *App) viewHome() string {
 
 	if a.loading && len(repos) == 0 {
 		bodyLines := append(headerLines, a.spinner.View()+" 刷新中...", "")
-		return composeWithFooter(a.height, bodyLines, help)
+		return composeWithFooter(a.width, a.height, bodyLines, help)
 	}
 	if len(repos) == 0 {
 		bodyLines := append(headerLines, "没有仓库（可调整过滤条件）")
-		return composeWithFooter(a.height, bodyLines, help)
+		return composeWithFooter(a.width, a.height, bodyLines, help)
 	}
 
 	selectedIdx := clamp(a.selectedIndex, 0, len(repos)-1)
@@ -199,18 +213,60 @@ func (a *App) viewHome() string {
 	})
 	visibleRows := visibleCardRows(rows, cardWindow{height: a.height - len(headerLines) - 2, selectedRow: selectedIdx / columns})
 	bodyLines := append(headerLines, visibleRows...)
-	return composeWithFooter(a.height, bodyLines, help)
+	return composeWithFooter(a.width, a.height, bodyLines, help)
 }
 
 func (a *App) renderCard(repo model.RepoStatus, selected bool) string {
 	s := getBorderStyle(selected).Width(a.cardWidth)
+	innerWidth := max(1, a.cardWidth-4)
 
-	nameStr := CardHeaderStyle.Render(repo.Name)
 	dirtyStr := ""
+	suffixWidth := 0
 	if repo.Dirty {
 		dirtyStr = TagDirtyStyle.Render(" ✎")
+		suffixWidth += 2
+	}
+	spinnerStr := ""
+	if a.repoRefreshing[repo.Path] {
+		sp := a.spinner.View()
+		spinnerStr = " " + sp
+		suffixWidth += 1 + lipgloss.Width(sp)
 	}
 
+	nameStr := CardHeaderStyle.Render(truncateWithEllipsis(repo.Name, max(1, innerWidth-suffixWidth)))
+	line1 := nameStr + dirtyStr + spinnerStr
+	errMark := renderCardErrorMark(repo.Error)
+	line2 := renderCardBranchLine(repo, a.cfg.NoGitHub, errMark, innerWidth)
+	if a.cfg.NoGitHub {
+		return s.Render(line1 + "\n" + line2)
+	}
+	line3 := renderCardGitHubLine(repo, errMark)
+
+	return s.Render(line1 + "\n" + line2 + "\n" + line3)
+}
+
+func renderCardErrorMark(repoErr model.RepoError) string {
+	if repoErr == "" {
+		return ""
+	}
+	return errStyle.Render(" !" + string(repoErr))
+}
+
+func renderCardBranchLine(repo model.RepoStatus, noGitHub bool, errMark string, innerWidth int) string {
+	syncSym := model.SyncSymbol(repo.Sync, repo.Ahead, repo.Behind)
+	branchAvail := max(1, innerWidth-lipgloss.Width("branch: ")-2-lipgloss.Width(syncSym))
+	inlineErr := noGitHub && errMark != ""
+	if inlineErr {
+		branchAvail = max(1, branchAvail-lipgloss.Width(" !"+string(repo.Error)))
+	}
+	line := labelDimStyle.Render("branch: ") + truncateWithEllipsis(repo.Branch, branchAvail) + "  " + renderSyncColored(repo.Sync, repo.Ahead, repo.Behind)
+	if inlineErr {
+		line += errMark
+	}
+	return line
+}
+
+func renderCardGitHubLine(repo model.RepoStatus, errMark string) string {
 	pr := "-"
 	if repo.PROpen != nil {
 		pr = fmt.Sprintf("%d", *repo.PROpen)
@@ -219,20 +275,7 @@ func (a *App) renderCard(repo model.RepoStatus, selected bool) string {
 	if repo.IssueOpen != nil {
 		issue = fmt.Sprintf("%d", *repo.IssueOpen)
 	}
-	errMark := ""
-	if repo.Error != "" {
-		errMark = errStyle.Render(" !" + string(repo.Error))
-	}
-
-	line1 := nameStr + dirtyStr
-	if a.repoRefreshing[repo.Path] {
-		line1 += " " + a.spinner.View()
-	}
-	line2 := labelDimStyle.Render("branch: ") + repo.Branch + "  " + renderSyncColored(repo.Sync, repo.Ahead, repo.Behind)
-	line3 := TagStyle.Render("PR ") + pr + "  " +
-		TagStyle.Render("Issues ") + issue + errMark
-
-	return s.Render(line1 + "\n" + line2 + "\n" + line3)
+	return TagStyle.Render("PR ") + pr + "  " + TagStyle.Render("Issues ") + issue + errMark
 }
 
 func (a *App) handleRefreshDone(m refreshDoneMsg) tea.Cmd {

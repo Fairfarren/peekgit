@@ -764,11 +764,11 @@ func TestAppHelpers(t *testing.T) {
 	}
 
 	// prStartLabelSummary
-	if s := prStartLabelSummary("OPEN", "SUCCESS"); !strings.Contains(s, "CI:SUCCESS") {
-		t.Fatalf("expected CI:SUCCESS, got %s", s)
+	if s := prStartLabelSummary("OPEN", "SUCCESS"); s != "OPEN · ✓" {
+		t.Fatalf("expected OPEN · ✓, got %s", s)
 	}
-	if s := prStartLabelSummary("", ""); !strings.Contains(s, "UNKNOWN") {
-		t.Fatalf("expected UNKNOWN, got %s", s)
+	if s := prStartLabelSummary("", ""); s != "OPEN · -" {
+		t.Fatalf("expected OPEN · -, got %s", s)
 	}
 
 	// issueTableColumnWidths
@@ -778,13 +778,13 @@ func TestAppHelpers(t *testing.T) {
 	}
 
 	// composeWithFooter
-	if s := composeWithFooter(0, []string{"body"}, "footer"); s != "" {
+	if s := composeWithFooter(80, 0, []string{"body"}, "footer"); s != "" {
 		t.Fatalf("expected empty for height 0, got %q", s)
 	}
-	if s := composeWithFooter(1, []string{"body"}, "footer"); s == "" {
+	if s := composeWithFooter(0, 1, []string{"body"}, "footer"); s == "" {
 		t.Fatal("expected footer for height 1")
 	}
-	if s := composeWithFooter(5, []string{"line1", "line2", "line3", "line4", "line5"}, "footer"); s == "" {
+	if s := composeWithFooter(80, 5, []string{"line1", "line2", "line3", "line4", "line5"}, "footer"); s == "" {
 		t.Fatal("expected composed text")
 	}
 }
@@ -1305,7 +1305,7 @@ func TestIssueTableColumnWidthsDeficit(t *testing.T) {
 	}
 
 	tw2, lw2, uw2 := issueTableColumnWidths(45, 5)
-	if tw2 < 10 || lw2 < 8 || uw2 < 16 {
+	if tw2 < 10 || lw2 < 10 || uw2 < 10 {
 		t.Fatalf("unexpected widths: %d, %d, %d", tw2, lw2, uw2)
 	}
 

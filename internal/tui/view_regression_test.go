@@ -111,7 +111,7 @@ func Test_页面输出_保持布局选择与滚动内容(t *testing.T) {
 					if marshalErr != nil {
 						t.Fatal(marshalErr)
 					}
-					if writeErr := os.WriteFile(path, data, 0o600); writeErr != nil {
+					if writeErr := os.WriteFile(path, append(data, '\n'), 0o600); writeErr != nil {
 						t.Fatal(writeErr)
 					}
 					return

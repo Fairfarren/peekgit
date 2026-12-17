@@ -6,7 +6,7 @@
 
 *   **Git**: 最低要求 **2.7.0** (推荐 **2.13.0+**)，用于解析本地仓库状态和远程 URL。
 *   **GitHub CLI (gh)**: 最低要求 **2.0.0** (推荐 **最新版**)，用于通过 `gh auth token` 自动获取认证信息。
-*   **Go**: **1.21+** (仅限从源码构建)。
+*   **Go**: **1.24+** (仅限从源码构建；CI 与发布使用 **1.26.4**)。
 
 ## 安装
 
@@ -47,7 +47,7 @@ go build -o peekgit ./cmd/peekgit
 
 ### 外部依赖 (Lazygit)
 
-PeekGit 集成了 [Lazygit](https://github.com/jesseduffield/lazygit) 终端 UI，用于在仓库详情中通过快捷键 `g` 快速打开。
+PeekGit 集成了 [Lazygit](https://github.com/jesseduffield/lazygit) 终端 UI，用于在**仓库列表（Home）**中通过快捷键 `g` 快速打开。
 
 由于 Lazygit 是一个独立的二进制文件，你需要根据其 [官方安装文档](https://github.com/jesseduffield/lazygit#installation) 手动下载并安装到你的 `PATH` 中。
 
@@ -73,16 +73,21 @@ peekgit
 | `--concurrency` | 3 | 并发 fetch 数量 |
 | `--no-github` | false | 禁用 GitHub 功能（PR、Issues） |
 | `--workspaces` | 不启用 | 扫描当前目录为工作区；支持可选深度（`--workspaces` 默认深度为 1，`--workspaces=0` 仅检查当前目录本身，`--workspaces=n` 检查到第 n 层子目录） |
+| `--config` | `""` | 指定全局配置文件路径（覆盖默认 XDG 路径） |
+| `-v` / `--version` | false | 显示版本信息并退出 |
+| `-h` / `--help` | - | 显示帮助信息并退出 |
 
 ```bash
 peekgit --interval 60 --concurrency 5
 peekgit --workspaces
 peekgit --workspaces=2
+peekgit --config ~/custom-config.json
+peekgit --version
 ```
 
 ## 全局配置文件
 
-PeekGit 使用全局配置文件 `~/.config/peekgit/config.json` 来定义你的工作区和对应监控的 Git 仓库路径。
+PeekGit 默认读取 `$XDG_CONFIG_HOME/peekgit/config.json`（未设置 `XDG_CONFIG_HOME` 时为 `~/.config/peekgit/config.json`，也可通过 `--config` 指定路径）来定义工作区和对应监控的 Git 仓库路径。仓库根目录提供 [config.example.json](config.example.json) 作为配置示例。
 
 你可以将常用的项目分门别类配置在里面（支持 `~` 展开到用户目录）：
 
@@ -130,7 +135,8 @@ PeekGit 使用全局配置文件 `~/.config/peekgit/config.json` 来定义你的
 程序会自动尝试获取 GitHub Token，用于显示 PR 和 Issues 信息。支持以下方式（按优先级）：
 
 1. 环境变量 `GITHUB_TOKEN`
-2. `gh auth token`（GitHub CLI）
+2. 环境变量 `GH_TOKEN`
+3. `gh auth token`（GitHub CLI，3 秒超时）
 
 未认证时程序正常运行，只是不显示 PR / Issues 数据。
 
@@ -140,66 +146,85 @@ PeekGit 使用全局配置文件 `~/.config/peekgit/config.json` 来定义你的
 
 | 按键 | 操作 |
 |------|------|
-| `Tab` / `←→` / `h l` | 切换启动页标签 |
-| `1` `2` `3` | 快速切换到 workspace / pr / issues |
-| `↑↓` / `j k` | 在当前标签内移动选择（workspace 卡片或 pr/issues 列表） |
-| `Space` / `Enter` | 在 `workspace` 标签进入相应工作区的仓库列表 |
+| `Tab` | 循环切换启动页标签 |
+| `1` `2` `3` | 快速切换到 `workspace` / `pr` / `issues` |
+| `↑↓←→` / `h j k l` | 在 `workspace` 标签网格内选择卡片；在 `pr` / `issues` 标签 `↑↓` / `j k` 选择列表项，`←→` / `h l` 切换页签 |
+| `Space` / `Enter` | 在 `workspace` 标签进入选中工作区的仓库列表 |
+| `r` | 在 `workspace` 标签检查更新；在 `pr` / `issues` 标签强制刷新账号列表 |
+| `d` | 在 `pr` 标签查看当前选中 PR 的 Diff |
 | `o` | 在 `pr` / `issues` 标签打开当前选中项链接 |
-| `q` | 退出 |
+| `q` / `ctrl+c` | 退出 |
 
 ### 仓库列表视图 (Home)
 
 | 按键 | 操作 |
 |------|------|
 | `↑↓←→` / `h j k l` | 选择仓库 |
-| `Enter` | 进入仓库详情 |
-| `/` | 过滤仓库名称 |
+| `Space` / `Enter` | 进入仓库详情 |
+| `/` | 过滤仓库名称（`Enter` / `Esc` 结束输入） |
 | `r` | 手动刷新 |
 | `f` | pull 当前仓库 |
 | `F` | pull 所有仓库 |
 | `g` | 在当前仓库目录打开 lazygit |
-| `q` / `Esc` | 返回工作区列表 |
+| `q` / `Esc` | 返回工作区列表（`--workspaces` 模式下直接退出） |
+| `ctrl+c` | 退出 |
 
 ### 详情页
 
 | 按键 | 操作 |
 |------|------|
-| `Tab` / `←→` | 切换 PR / Issues 标签 |
+| `Tab` / `Shift+Tab` / `←→` | 切换 PRs / Issues 标签 |
 | `1` `2` | 快速切换标签 |
-| `↑↓` | 选择列表项 |
-| `d` | 查看 PR Diff（PR 标签下） |
+| `↑↓` / `j k` | 选择列表项（标签旁显示当前选中进度，Draft PR 带 `[Draft]` 标记） |
+| `d` | 查看 PR Diff（PRs 标签下） |
 | `o` | 在浏览器中打开 |
 | `r` | 刷新远端数据 |
-| `Esc` | 返回首页 |
+| `q` / `Esc` / `Backspace` | 返回仓库列表（Home） |
+| `ctrl+c` | 退出 |
 
 ### Diff 查看
 
-分栏布局（3:7比例）：左侧树形展示修改文件列表，右侧显示选中文件的 diff 内容。
+分栏布局（3:7 比例）：左侧树形展示修改文件列表，右侧显示选中文件的 diff 内容。
 
-| 按键 | 操作 |
+| 按键 / 操作 | 说明 |
 |------|------|
 | `↑↓` / `j k` | 左侧面板选择文件 / 右侧面板滚动 |
-| `←→` / `Tab` | 切换左右面板焦点 |
-| `q` | 返回详情页 |
+| `Enter` | 在左侧文件树面板时切换焦点到右侧 Diff 面板 |
+| `←→` / `h l` / `Tab` | 切换左右面板焦点 |
+| `ctrl+u` / `ctrl+d` | 向上 / 向下逐行滚动 Diff 内容 |
+| 鼠标滚轮 | 上下滚动 Diff 内容（每次 3 行） |
+| `q` / `Esc` | 返回进入 Diff 前的页面 |
+| `ctrl+c` | 退出 |
 
 ## 状态图标
 
-### 仓库状态（详情页）
+### 仓库状态
 
 | 图标 | 含义 |
 |------|------|
-| ✓ | 与远端同步 |
-| ↑ | 本地领先远端 |
-| ↓ | 本地落后远端 |
-| ✎ | 有未提交的修改 |
-| ! | 错误（无远端、fetch 失败等） |
+| `✓` | 与远端同步 |
+| `↑n` | 本地领先远端 `n` 个提交 |
+| `↓n` | 本地落后远端 `n` 个提交 |
+| `↑n ↓m` | 本地与远端分叉 |
+| `—` | 同步状态未知 |
+| `✎` | 有未提交的修改 |
+| `!` | 错误（`fetch`、`no-remote` 等） |
 
 ### Workspace 卡片状态
 
 | 图标 | 含义 |
 |------|------|
-| ↻ | 正在检查远端更新 |
-| ↓ | 有仓库需要 pull |
+| `⣾`（点阵动画） | 正在检查远端更新 |
+| `↓` | 有仓库需要 pull |
+
+### PR 列表 CI 状态
+
+| 图标 | 含义 |
+|------|------|
+| `✓` | CI 检查全部通过 |
+| `✗` | CI 检查失败或出错 |
+| `…` | CI 检查进行中 |
+| `-` | 无检查或状态未知 |
 
 ## 致谢 (Credits)
 
@@ -218,7 +243,7 @@ PeekGit 使用全局配置文件 `~/.config/peekgit/config.json` 来定义你的
 ```
 cmd/peekgit/           CLI 入口
 internal/
-  config/              命令行参数解析与 config.json 解析
+  config/              命令行参数解析与全局配置解析
   workspace/           仓库有效性验证与绝对路径扫描
   gitcli/              本地 Git 操作
   provider/github/     GitHub API 集成与缓存

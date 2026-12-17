@@ -378,4 +378,9 @@ func TestResolveAndLoadCustomOrXDGConfig(t *testing.T) {
 	if _, err := Parse([]string{}); err == nil {
 		t.Fatal("缺少 HOME 和 XDG_CONFIG_HOME 时 Parse 应返回错误")
 	}
+
+	// 4. 拒绝多余的位置参数
+	if _, err := Parse([]string{"unexpected-arg"}); err == nil {
+		t.Fatal("位置参数应返回错误")
+	}
 }

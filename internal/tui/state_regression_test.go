@@ -119,7 +119,7 @@ func Test_窗口改变_设置差异窗口尺寸(t *testing.T) {
 
 	a.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 
-	if a.diffViewport.Width != 64 || a.diffViewport.Height != 25 {
+	if a.diffViewport.Width != 64 || a.diffViewport.Height != 26 {
 		t.Fatalf("窗口 = %dx%d", a.diffViewport.Width, a.diffViewport.Height)
 	}
 }
@@ -152,7 +152,7 @@ func Test_打开差异_仅PR且列表非空时加载(t *testing.T) {
 
 			_, cmd := a.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
 
-			got := a.screen == screenDiff && a.diffLoading && cmd != nil && a.diffViewport.Width == 64 && a.diffViewport.Height == 25
+			got := a.screen == screenDiff && a.diffLoading && cmd != nil && a.diffViewport.Width == 64 && a.diffViewport.Height == 26
 			if got != tc.want {
 				t.Fatalf("差异窗口是否加载 = %v，期望 %v", got, tc.want)
 			}
@@ -274,7 +274,7 @@ func Test_差异渲染_双栏窗口内部尺寸(t *testing.T) {
 
 	a.View()
 
-	if a.diffViewport.Width != 78 || a.diffViewport.Height != 15 {
+	if a.diffViewport.Width != 78 || a.diffViewport.Height != 16 {
 		t.Fatalf("差异内部尺寸 = %dx%d", a.diffViewport.Width, a.diffViewport.Height)
 	}
 }
@@ -286,7 +286,7 @@ func Test_单行差异窗口_仅显示返回操作(t *testing.T) {
 
 	got := a.View()
 
-	if got != "[q] 返回" {
+	if !strings.Contains(got, "q/ESC") || !strings.Contains(got, "返回") {
 		t.Fatalf("单行输出 = %q", got)
 	}
 }

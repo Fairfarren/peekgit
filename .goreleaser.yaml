@@ -71,7 +71,7 @@ brews:
     description: 终端里的多仓库监控面板。一次性查看 workspace 下所有 Git 仓库的分支状态、同步情况，以及 GitHub PR / Issues。
     license: MIT
     test: |
-      system "#{bin}/peekgit --help"
+      assert_match version.to_s, shell_output("#{bin}/peekgit --version")
     commit_author:
       name: goreleaserbot
       email: bot@goreleaser.com

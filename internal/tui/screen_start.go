@@ -8,6 +8,7 @@ import (
 	"github.com/Fairfarren/peekgit/internal/model"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 )
 
 func (a *App) canRefreshAccountRemote() bool {
@@ -146,7 +147,17 @@ func (a *App) updateWorkspaces(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (a *App) buildStartTabsHeader() (string, string) {
-	header := titleStyle.Render("Repo Monitor - Workspaces")
+	header := titleStyle.Render("PeekGit - Workspaces")
+	switch a.startTab {
+	case startTabPR:
+		if len(a.startPRs) > 0 {
+			header += wsPathStyle.Render(fmt.Sprintf(" (%d/%d)", a.startPRIdx+1, len(a.startPRs)))
+		}
+	case startTabIssue:
+		if len(a.startIssues) > 0 {
+			header += wsPathStyle.Render(fmt.Sprintf(" (%d/%d)", a.startIssueIdx+1, len(a.startIssues)))
+		}
+	}
 	tabLabels := []string{"workspace", "pr", "issues"}
 	tabStrs := make([]string, len(tabLabels))
 	for i, label := range tabLabels {
@@ -161,9 +172,10 @@ func (a *App) buildStartTabsHeader() (string, string) {
 
 func (a *App) buildStartHelpText() string {
 	if a.startTab == startTabWorkspace {
-		return HelpKeyStyle.Render("Tab/←→") + HelpDescStyle.Render(" 切换页签  ") +
+		return HelpKeyStyle.Render("Tab") + HelpDescStyle.Render(" 切换页签  ") +
 			HelpKeyStyle.Render("1/2/3") + HelpDescStyle.Render(" 快速切换  ") +
-			HelpKeyStyle.Render("↑↓") + HelpDescStyle.Render(" 选择  ") +
+			HelpKeyStyle.Render("↑↓←→") + HelpDescStyle.Render(" 选择  ") +
+			HelpKeyStyle.Render("r") + HelpDescStyle.Render(" 刷新  ") +
 			HelpKeyStyle.Render("Enter") + HelpDescStyle.Render(" 进入  ") +
 			HelpKeyStyle.Render("q") + HelpDescStyle.Render(" 退出")
 	}
@@ -185,14 +197,14 @@ func (a *App) viewWorkspaces() string {
 	headerLines := []string{header, tabLine, ""}
 
 	if a.startTab == startTabPR {
-		return composeWithFooter(a.height, a.renderStartPRLines(headerLines), help)
+		return composeWithFooter(a.width, a.height, a.renderStartPRLines(headerLines), help)
 	}
 	if a.startTab == startTabIssue {
-		return composeWithFooter(a.height, a.renderStartIssueLines(headerLines), help)
+		return composeWithFooter(a.width, a.height, a.renderStartIssueLines(headerLines), help)
 	}
 	if len(a.workspaces) == 0 {
-		bodyLines := append(headerLines, "无工作区配置，请编辑 ~/.config/peekgit/config.json")
-		return composeWithFooter(a.height, bodyLines, help)
+		bodyLines := append(headerLines, "无工作区配置，请编辑 ~/.config/peekgit/config.json 或运行 peekgit --workspaces")
+		return composeWithFooter(a.width, a.height, bodyLines, help)
 	}
 
 	columns := max(1, a.columns)
@@ -203,21 +215,25 @@ func (a *App) viewWorkspaces() string {
 
 	bodyLines := append(headerLines, visibleRows...)
 	bodyLines = append(bodyLines, "")
-	return composeWithFooter(a.height, bodyLines, help)
+	return composeWithFooter(a.width, a.height, bodyLines, help)
 }
 
 func (a *App) renderWorkspaceCard(name string, selected bool) string {
 	s := getBorderStyle(selected).Width(a.cardWidth)
-
-	nameStr := CardHeaderStyle.Render(name)
-	countStr := labelDimStyle.Render(fmt.Sprintf("%d repos", a.workspaceCounts[name]))
+	innerWidth := max(1, a.cardWidth-4)
 
 	var indicator string
+	indicatorWidth := 0
 	if a.workspaceChecking[name] {
 		indicator = " " + a.spinner.View()
+		indicatorWidth = 1 + lipgloss.Width(a.spinner.View())
 	} else if a.workspaceHasUpdate[name] {
 		indicator = " " + dirtyStyle.Render("↓")
+		indicatorWidth = 2
 	}
+
+	nameStr := CardHeaderStyle.Render(truncateWithEllipsis(name, max(1, innerWidth-indicatorWidth)))
+	countStr := labelDimStyle.Render(truncateWithEllipsis(fmt.Sprintf("%d repos", a.workspaceCounts[name]), innerWidth))
 
 	return s.Render(nameStr + indicator + "\n" + countStr)
 }
@@ -247,7 +263,7 @@ func (a *App) buildStartPRTableLines(lines []string) []string {
 	listHeight := max(0, a.height-len(lines)-1)
 	idWidth := maxIDWidth(a.startPRs, func(it model.AccountPullRequestItem) int { return it.Number })
 	listLines := append([]string{}, lines...)
-	listLines = append(listLines, renderTableHeaderLine(prTableHeader(a.width, idWidth)))
+	listLines = append(listLines, renderTableHeaderLine(startPRTableHeader(a.width, idWidth)))
 	itemHeight := max(0, listHeight-1)
 	start, end := calculateScrollWindow(len(a.startPRs), a.startPRIdx, itemHeight)
 	for i := start; i < end; i++ {
@@ -299,10 +315,23 @@ func (a *App) buildStartIssueTableLines(lines []string) []string {
 		if len(is.Labels) > 0 {
 			labelText = strings.Join(is.Labels, ", ")
 		}
-		line := issueTableRow(a.width, idWidth, is.Number, "["+is.RepoFull+"] "+is.Title, []string{labelText}, is.UpdatedAt)
+		line := issueTableRow(a.width, idWidth, is.Number, "["+is.RepoFull+"] "+accountIssueRelationTag(is)+is.Title, []string{labelText}, is.UpdatedAt)
 		listLines = append(listLines, renderSelectableLine(line, i == a.startIssueIdx))
 	}
 	return listLines
+}
+
+func accountIssueRelationTag(is model.AccountIssueItem) string {
+	switch {
+	case is.CreatedByMe && is.AssignedToMe:
+		return "[我创建+指派我] "
+	case is.CreatedByMe:
+		return "[我创建] "
+	case is.AssignedToMe:
+		return "[指派我] "
+	default:
+		return ""
+	}
 }
 
 func (a *App) appendStartRefreshHint(lines []string) []string {

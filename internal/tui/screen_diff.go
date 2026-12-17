@@ -11,7 +11,7 @@ import (
 
 func (a *App) handleDiffGlobalKey(key string, isSimpleMode bool) bool {
 	switch key {
-	case "q":
+	case "q", "esc":
 		a.screen = a.diffSourceScreen
 		return true
 	case "tab":
@@ -19,10 +19,10 @@ func (a *App) handleDiffGlobalKey(key string, isSimpleMode bool) bool {
 			a.diffFocusLeft = !a.diffFocusLeft
 		}
 		return true
-	case "right":
+	case "right", "l":
 		a.diffFocusLeft = false
 		return true
-	case "left":
+	case "left", "h":
 		a.diffFocusLeft = true
 		return true
 	case "ctrl+u":
@@ -53,11 +53,16 @@ func (a *App) handleDiffLeftPanelKey(key string) {
 			a.updateDiffContent()
 			a.syncDiffLeftOffset()
 		}
+	case "enter":
+		a.diffFocusLeft = false
 	}
 }
 
 func (a *App) updateDiff(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
+	if key == "ctrl+c" {
+		return a, tea.Quit
+	}
 	isSimpleMode := a.isDiffSimpleMode()
 
 	if a.handleDiffGlobalKey(key, isSimpleMode) {
@@ -72,6 +77,21 @@ func (a *App) updateDiff(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	a.handleDiffLeftPanelKey(key)
 	return a, nil
+}
+
+func (a *App) handleMouseMsg(m tea.MouseMsg) bool {
+	if a.screen != screenDiff {
+		return false
+	}
+	switch m.Button {
+	case tea.MouseButtonWheelUp:
+		a.diffViewport.LineUp(3)
+		return true
+	case tea.MouseButtonWheelDown:
+		a.diffViewport.LineDown(3)
+		return true
+	}
+	return false
 }
 
 // updateDiffContent updates the right panel with the selected file's diff
@@ -158,7 +178,7 @@ func (a *App) calculateDiffPanelDimensions() (int, int, int) {
 	rightWidth := a.width - leftWidth - 4
 	rightWidth = max(40, rightWidth)
 	leftWidth = max(25, a.width-rightWidth-4)
-	contentHeight := max(3, a.height-4)
+	contentHeight := max(3, a.height-3)
 	return leftWidth, rightWidth, contentHeight
 }
 
@@ -203,18 +223,19 @@ func (a *App) buildDiffHelpText(fileCount int) string {
 	panelHint += HelpDescStyle.Render("]")
 	return panelHint + HelpDescStyle.Render("  ") +
 		HelpKeyStyle.Render("↑↓") + HelpDescStyle.Render("选择  ") +
-		HelpKeyStyle.Render("←→") + HelpDescStyle.Render("切换面板  ") +
-		HelpKeyStyle.Render("ctrl+u/d") + HelpDescStyle.Render("逐行滚动  ") +
-		HelpDescStyle.Render("[") + HelpKeyStyle.Render("q") + HelpDescStyle.Render("]退出  ") +
+		HelpKeyStyle.Render("←→/hl/Tab") + HelpDescStyle.Render("切换面板  ") +
+		HelpKeyStyle.Render("ctrl+u/d") + HelpDescStyle.Render("滚动  ") +
+		HelpKeyStyle.Render("q/ESC") + HelpDescStyle.Render("返回  ") +
 		cursorStyle.Render("●") + HelpDescStyle.Render(fmt.Sprintf(" %d files", fileCount))
 }
 
 func (a *App) viewDiff() string {
 	if a.diffLoading {
-		return a.spinner.View() + " 加载 diff 中..."
+		help := HelpKeyStyle.Render("q/ESC") + HelpDescStyle.Render(" 返回")
+		return composeWithFooter(a.width, a.height, []string{a.spinner.View() + " 加载 diff 中..."}, help)
 	}
 	if a.height <= 1 {
-		return HelpKeyStyle.Render("[q]") + HelpDescStyle.Render(" 返回")
+		return composeWithFooter(a.width, a.height, nil, HelpKeyStyle.Render("q/ESC")+HelpDescStyle.Render(" 返回"))
 	}
 	if a.isDiffSimpleMode() {
 		return a.viewDiffSimple()
@@ -231,17 +252,17 @@ func (a *App) viewDiff() string {
 		fileCount = len(a.diffTree.Files)
 	}
 	help := a.buildDiffHelpText(fileCount)
-	return strings.Join([]string{"", panels, help}, "\n")
+	return composeWithFooter(a.width, a.height, strings.Split(panels, "\n"), help)
 }
 
 // viewDiffSimple renders a simple single-panel diff view for small screens
 func (a *App) viewDiffSimple() string {
 	header := diffHeaderStyle.Render("Diff")
-	help := HelpKeyStyle.Render("ctrl+u/d") + HelpDescStyle.Render(" 滚动  ") + HelpKeyStyle.Render("[q]") + HelpDescStyle.Render(" 返回")
+	help := HelpKeyStyle.Render("ctrl+u/d") + HelpDescStyle.Render(" 滚动  ") + HelpKeyStyle.Render("q/ESC") + HelpDescStyle.Render(" 返回")
 
 	headerLines := []string{header}
 	bodyLines := append(headerLines, strings.Split(a.diffViewport.View(), "\n")...)
-	return composeWithFooter(a.height, bodyLines, help)
+	return composeWithFooter(a.width, a.height, bodyLines, help)
 }
 
 func (a *App) collectDiffTreeLines() []treeLine {

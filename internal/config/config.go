@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -94,11 +95,16 @@ func expandTilde(cfg *GlobalConfig, home string) {
 }
 
 func Parse(args []string) (Config, error) {
+	return ParseWithOutput(args, os.Stderr)
+}
+
+func ParseWithOutput(args []string, errOut io.Writer) (Config, error) {
 	fs := flag.NewFlagSet("peekgit", flag.ContinueOnError)
+	fs.SetOutput(errOut)
 	fs.Usage = func() {
-		fmt.Fprintf(os.Stderr, "PeekGit - 终端里的多仓库监控面板\n\n")
-		fmt.Fprintf(os.Stderr, "用法:\n  peekgit [参数]\n\n")
-		fmt.Fprintf(os.Stderr, "参数:\n")
+		fmt.Fprintf(errOut, "PeekGit - 终端里的多仓库监控面板\n\n")
+		fmt.Fprintf(errOut, "用法:\n  peekgit [参数]\n\n")
+		fmt.Fprintf(errOut, "参数:\n")
 		fs.PrintDefaults()
 	}
 
@@ -112,6 +118,9 @@ func Parse(args []string) (Config, error) {
 
 	if err := fs.Parse(normalizeWorkspaceArgs(args)); err != nil {
 		return Config{}, err
+	}
+	if fs.NArg() > 0 {
+		return Config{}, fmt.Errorf("不支持未知参数: %s", strings.Join(fs.Args(), " "))
 	}
 
 	validateLimits(interval, concurrency)

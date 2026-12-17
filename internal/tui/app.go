@@ -256,6 +256,10 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if keyMsg, ok := msg.(tea.KeyMsg); ok {
 		return a.handleKeyMsg(keyMsg)
 	}
+	if mouseMsg, ok := msg.(tea.MouseMsg); ok {
+		a.handleMouseMsg(mouseMsg)
+		return a, nil
+	}
 	return a, nil
 }
 

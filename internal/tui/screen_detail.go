@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/Fairfarren/peekgit/internal/model"
@@ -64,7 +65,10 @@ func (a *App) handleDetailActionKey(key string, current model.RepoStatus) (tea.C
 
 func (a *App) updateDetail(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
-	if key == "q" || key == "backspace" {
+	if key == "ctrl+c" {
+		return a, tea.Quit
+	}
+	if key == "q" || key == "esc" || key == "backspace" {
 		a.screen = screenHome
 		return a, nil
 	}
@@ -119,7 +123,7 @@ func (a *App) buildDetailHeaderLines(repo model.RepoStatus) []string {
 			tabStrs[i] = tabInactiveStyle.Render(" " + label + " ")
 		}
 	}
-	lines := []string{header, strings.Join(tabStrs, "  ")}
+	lines := []string{header, strings.Join(tabStrs, "  ") + a.detailProgressText()}
 	if a.errText != "" {
 		lines = append(lines, ErrorBannerStyle.Render("⚠ "+a.errText))
 	}
@@ -129,19 +133,31 @@ func (a *App) buildDetailHeaderLines(repo model.RepoStatus) []string {
 	return lines
 }
 
+func (a *App) detailProgressText() string {
+	if a.detailTab == tabPR && len(a.prList) > 0 {
+		return wsPathStyle.Render(fmt.Sprintf("  (%d/%d)", a.detailPRIdx+1, len(a.prList)))
+	}
+	if a.detailTab == tabIssue && len(a.issues) > 0 {
+		return wsPathStyle.Render(fmt.Sprintf("  (%d/%d)", a.detailISIdx+1, len(a.issues)))
+	}
+	return ""
+}
+
 func (a *App) buildDetailHelpText() string {
+	navHint := HelpKeyStyle.Render("Tab/←→") + HelpDescStyle.Render(" 切换页签  ") +
+		HelpKeyStyle.Render("1/2") + HelpDescStyle.Render(" 快速切换  ") +
+		HelpKeyStyle.Render("↑↓") + HelpDescStyle.Render(" 选择  ")
 	refreshHint := HelpKeyStyle.Render("r") + HelpDescStyle.Render(" 刷新  ")
+	backHint := HelpKeyStyle.Render("q/ESC") + HelpDescStyle.Render(" 返回")
 	if a.detailTab == tabPR {
-		return HelpKeyStyle.Render("↑↓") + HelpDescStyle.Render(" 选择  ") +
+		return navHint +
 			HelpKeyStyle.Render("d") + HelpDescStyle.Render(" diff  ") +
 			HelpKeyStyle.Render("o") + HelpDescStyle.Render(" 打开  ") +
-			refreshHint +
-			HelpKeyStyle.Render("q") + HelpDescStyle.Render(" 返回")
+			refreshHint + backHint
 	}
-	return HelpKeyStyle.Render("↑↓") + HelpDescStyle.Render(" 选择  ") +
+	return navHint +
 		HelpKeyStyle.Render("o") + HelpDescStyle.Render(" 打开  ") +
-		refreshHint +
-		HelpKeyStyle.Render("q") + HelpDescStyle.Render(" 返回")
+		refreshHint + backHint
 }
 
 func (a *App) buildDetailPRListLines(listHeight int) []string {
@@ -152,16 +168,20 @@ func (a *App) buildDetailPRListLines(listHeight int) []string {
 		return []string{"暂无 PR"}
 	}
 	idWidth := maxIDWidth(a.prList, func(it model.PullRequestItem) int { return it.Number })
-	listLines := []string{renderTableHeaderLine(prTableHeader(a.width, idWidth))}
+	listLines := []string{renderTableHeaderLine(detailPRTableHeader(a.width, idWidth))}
 	itemHeight := max(0, listHeight-1)
 	start, end := calculateScrollWindow(len(a.prList), a.detailPRIdx, itemHeight)
 	for i := start; i < end; i++ {
 		pr := a.prList[i]
+		title := pr.Title
+		if pr.Draft {
+			title = "[Draft] " + title
+		}
 		line := prTableRow(
 			a.width,
 			idWidth,
 			pr.Number,
-			pr.Title+" ["+emptyDash(pr.HeadBranch)+" -> "+emptyDash(pr.BaseBranch)+"]",
+			title+" ["+emptyDash(pr.HeadBranch)+" -> "+emptyDash(pr.BaseBranch)+"]",
 			emptyDash(pr.Author),
 			pr.UpdatedAt,
 		)
@@ -203,5 +223,5 @@ func (a *App) viewDetail() string {
 	}
 
 	res := append(headerLines, listLines...)
-	return composeWithFooter(a.height, res, subHelp)
+	return composeWithFooter(a.width, a.height, res, subHelp)
 }

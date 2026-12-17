@@ -423,11 +423,8 @@ func TestViewWorkspacesHelpTextDependsOnTab(t *testing.T) {
 
 	a.startTab = startTabWorkspace
 	workspaceView := a.viewWorkspaces()
-	if !strings.Contains(workspaceView, "Enter") || !strings.Contains(workspaceView, "进入") {
-		t.Fatalf("expected workspace help to contain enter action")
-	}
-	if strings.Contains(workspaceView, "r") && strings.Contains(workspaceView, "刷新") {
-		t.Fatalf("did not expect workspace help to contain remote refresh hint")
+	if !strings.Contains(workspaceView, "Enter") || !strings.Contains(workspaceView, "进入") || !strings.Contains(workspaceView, "刷新") {
+		t.Fatalf("expected workspace help to contain enter and refresh action")
 	}
 
 	a.startTab = startTabPR
@@ -536,7 +533,7 @@ func TestRenderStartIssueLinesUsesTableLayout(t *testing.T) {
 	if !strings.Contains(rendered, "#78") || !strings.Contains(rendered, "bug") {
 		t.Fatalf("expected issue row content, got=%s", rendered)
 	}
-	if !strings.Contains(rendered, "about 14 hours ago") {
+	if !strings.Contains(rendered, "14小时前") {
 		t.Fatalf("expected relative time in issue row, got=%s", rendered)
 	}
 }
@@ -556,10 +553,10 @@ func TestRenderStartPRLinesUsesTableLayout(t *testing.T) {
 
 	lines := a.renderStartPRLines([]string{"header"})
 	rendered := strings.Join(lines, "\n")
-	if !strings.Contains(rendered, "ID") || !strings.Contains(rendered, "TITLE") || !strings.Contains(rendered, "LABELS") || !strings.Contains(rendered, "UPDATED") {
+	if !strings.Contains(rendered, "ID") || !strings.Contains(rendered, "TITLE") || !strings.Contains(rendered, "STATUS") || !strings.Contains(rendered, "UPDATED") {
 		t.Fatalf("expected PR table header, got=%s", rendered)
 	}
-	if !strings.Contains(rendered, "#11") || !strings.Contains(rendered, "CI:") {
+	if !strings.Contains(rendered, "#11") || !strings.Contains(rendered, "OPEN · ✓") {
 		t.Fatalf("expected PR row content, got=%s", rendered)
 	}
 }

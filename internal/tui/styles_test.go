@@ -256,7 +256,7 @@ func TestComposeWithFooter(t *testing.T) {
 	bodyLines := []string{"line1", "line2"}
 	footer := "help text"
 
-	result := composeWithFooter(5, bodyLines, footer)
+	result := composeWithFooter(80, 5, bodyLines, footer)
 	if result == "" {
 		t.Fatalf("expected non-empty result")
 	}

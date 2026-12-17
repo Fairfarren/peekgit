@@ -16,6 +16,7 @@ import (
 	"github.com/Fairfarren/peekgit/internal/model"
 	ghprovider "github.com/Fairfarren/peekgit/internal/provider/github"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	gh "github.com/google/go-github/v57/github"
 )
 
@@ -407,5 +408,401 @@ func Test_工作区计数去重与配置Stat热加载(t *testing.T) {
 	msgResolveErr := aNoPath.reloadGlobalConfigCmd()().(configReloadedMsg)
 	if msgResolveErr.err == nil {
 		t.Fatal("无法解析配置路径时应返回错误")
+	}
+}
+
+func Test_第三批_文件状态自适应配色与图标摘要(t *testing.T) {
+	styleCases := []struct {
+		name  string
+		style lipgloss.Style
+		light string
+		dark  string
+	}{
+		{"new", FileStatusNewStyle, "#1B8C3A", "#5FD97F"},
+		{"del", FileStatusDelStyle, "#B83232", "#FF6B6B"},
+		{"mod", FileStatusModStyle, "#B8860B", "#FFD700"},
+	}
+	for _, tc := range styleCases {
+		got, ok := tc.style.GetForeground().(lipgloss.AdaptiveColor)
+		if !ok || got.Light != tc.light || got.Dark != tc.dark {
+			t.Fatalf("%s 应为 AdaptiveColor(%s/%s)，实际=%#v", tc.name, tc.light, tc.dark, tc.style.GetForeground())
+		}
+		if tc.style.Render("+") == "" {
+			t.Fatalf("%s Render 结果不应为空", tc.name)
+		}
+	}
+
+	origDark := lipgloss.HasDarkBackground()
+	t.Cleanup(func() { lipgloss.SetHasDarkBackground(origDark) })
+	lipgloss.SetHasDarkBackground(false)
+	lightOut := FileStatusNewStyle.Render("+")
+	lipgloss.SetHasDarkBackground(true)
+	darkOut := FileStatusNewStyle.Render("+")
+	if lightOut == "" || darkOut == "" {
+		t.Fatalf("明暗背景下 FileStatusNewStyle 渲染均不应为空")
+	}
+
+	iconCases := []struct {
+		input string
+		want  string
+	}{
+		{"SUCCESS", "✓"},
+		{" success ", "✓"},
+		{"FAILURE", "✗"},
+		{"ERROR", "✗"},
+		{"PENDING", "…"},
+		{"UNKNOWN", "-"},
+		{"", "-"},
+	}
+	for _, tc := range iconCases {
+		if got := ciIcon(tc.input); got != tc.want {
+			t.Fatalf("ciIcon(%q) = %q, want %q", tc.input, got, tc.want)
+		}
+	}
+
+	if got := prStartLabelSummary("", "PENDING"); got != "OPEN · …" {
+		t.Fatalf("空 state 摘要 = %q", got)
+	}
+	if got := prStartLabelSummary(" DRAFT ", "FAILURE"); got != "DRAFT · ✗" {
+		t.Fatalf("非空 state 摘要 = %q", got)
+	}
+
+	if got := accountIssueRelationTag(model.AccountIssueItem{CreatedByMe: true, AssignedToMe: true}); got != "[我创建+指派我] " {
+		t.Fatalf("我创建+指派我标签 = %q", got)
+	}
+	if got := accountIssueRelationTag(model.AccountIssueItem{CreatedByMe: true}); got != "[我创建] " {
+		t.Fatalf("我创建标签 = %q", got)
+	}
+	if got := accountIssueRelationTag(model.AccountIssueItem{AssignedToMe: true}); got != "[指派我] " {
+		t.Fatalf("指派我标签 = %q", got)
+	}
+	if got := accountIssueRelationTag(model.AccountIssueItem{}); got != "" {
+		t.Fatalf("无关系标签 = %q", got)
+	}
+}
+
+func Test_第三批_列表列宽与相对时间与页脚裁切(t *testing.T) {
+	colCases := []struct {
+		total int
+		idW   int
+		wantT int
+		wantL int
+		wantU int
+	}{
+		{58, 4, 20, 16, 12},
+		{55, 4, 20, 13, 12},
+		{52, 4, 20, 10, 12},
+		{51, 4, 20, 10, 11},
+		{40, 4, 10, 10, 10},
+	}
+	for _, tc := range colCases {
+		titleW, labelsW, updatedW := issueTableColumnWidths(tc.total, tc.idW)
+		if titleW != tc.wantT || labelsW != tc.wantL || updatedW != tc.wantU {
+			t.Fatalf("width=%d idW=%d got=(%d,%d,%d) want=(%d,%d,%d)", tc.total, tc.idW, titleW, labelsW, updatedW, tc.wantT, tc.wantL, tc.wantU)
+		}
+	}
+
+	if got := issueTableHeader(80, 4); !strings.Contains(got, "LABELS") {
+		t.Fatalf("Issue 表头应含 LABELS: %q", got)
+	}
+	if got := detailPRTableHeader(80, 4); !strings.Contains(got, "AUTHOR") {
+		t.Fatalf("详情 PR 表头应含 AUTHOR: %q", got)
+	}
+	if got := startPRTableHeader(80, 4); !strings.Contains(got, "STATUS") {
+		t.Fatalf("起始页 PR 表头应含 STATUS: %q", got)
+	}
+
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	relCases := []struct {
+		at   time.Time
+		want string
+	}{
+		{time.Time{}, "-"},
+		{now.Add(-59 * time.Second), "刚刚"},
+		{now.Add(-1 * time.Minute), "1分钟前"},
+		{now.Add(-59 * time.Minute), "59分钟前"},
+		{now.Add(-1 * time.Hour), "1小时前"},
+		{now.Add(-23 * time.Hour), "23小时前"},
+		{now.Add(-24 * time.Hour), "1天前"},
+		{now.Add(-29 * 24 * time.Hour), "29天前"},
+		{now.Add(-30 * 24 * time.Hour), "1个月前"},
+		{now.Add(-364 * 24 * time.Hour), "12个月前"},
+		{now.Add(-365 * 24 * time.Hour), "1年前"},
+	}
+	for _, tc := range relCases {
+		if got := formatRelativeTime(tc.at, now); got != tc.want {
+			t.Fatalf("formatRelativeTime(%v) = %q, want %q", tc.at, got, tc.want)
+		}
+	}
+
+	outNoWidth := composeWithFooter(0, 3, []string{"line1"}, "short\nsecond")
+	if strings.Count(outNoWidth, "\n") != 3 || !strings.Contains(outNoWidth, "second") {
+		t.Fatalf("width=0 composeWithFooter 不应裁切多行页脚: %q", outNoWidth)
+	}
+	outClipped := composeWithFooter(16, 3, []string{"line1"}, strings.Repeat("很长的帮助提示-", 8))
+	lines := strings.Split(outClipped, "\n")
+	if len(lines) != 3 || lipgloss.Width(lines[2]) > 16 {
+		t.Fatalf("width=16 页脚应严格单行且不超过16列: lines=%d width=%d", len(lines), lipgloss.Width(lines[2]))
+	}
+	outMultiClipped := composeWithFooter(16, 3, []string{"line1"}, "first\nsecond")
+	if strings.Contains(outMultiClipped, "second") {
+		t.Fatalf("width>0 composeWithFooter 应将页脚限制为单行: %q", outMultiClipped)
+	}
+}
+
+func Test_第三批_卡片渲染GitHub模式截断与过滤帮助(t *testing.T) {
+	a := newTestApp()
+	a.cfg.NoGitHub = false
+	a.cardWidth = 22
+	prCount := 3
+	issueCount := 7
+	repo := model.RepoStatus{
+		Name:      "super-long-repository-name",
+		Path:      "/tmp/r1",
+		Branch:    "feature/very-long-branch-name",
+		Sync:      model.SyncAhead,
+		Ahead:     2,
+		Dirty:     true,
+		PROpen:    &prCount,
+		IssueOpen: &issueCount,
+		Error:     model.RepoErrFetch,
+	}
+	a.repoRefreshing["/tmp/r1"] = true
+
+	cardGH := a.renderCard(repo, true)
+	if !strings.Contains(cardGH, "PR 3") || !strings.Contains(cardGH, "Issues 7") || !strings.Contains(cardGH, "!fetch") {
+		t.Fatalf("GitHub 开启卡片应展示 PR/Issues 与错误标识: %q", cardGH)
+	}
+	if !strings.Contains(cardGH, "…") {
+		t.Fatalf("超长仓库名与分支在窄卡片应触发省略号截断: %q", cardGH)
+	}
+
+	repoNil := model.RepoStatus{Name: "r2", Branch: "main", Sync: model.SyncSynced}
+	cardNil := a.renderCard(repoNil, false)
+	if !strings.Contains(cardNil, "PR -") || !strings.Contains(cardNil, "Issues -") {
+		t.Fatalf("未加载数量时应显示 PR - 与 Issues -: %q", cardNil)
+	}
+
+	a.cfg.NoGitHub = true
+	cardNoGH := a.renderCard(repo, false)
+	if strings.Contains(cardNoGH, "Issues") || !strings.Contains(cardNoGH, "!fetch") {
+		t.Fatalf("--no-github 卡片应省略 GitHub 行并内联错误标识: %q", cardNoGH)
+	}
+	if lipgloss.Height(cardNoGH) >= lipgloss.Height(cardGH) {
+		t.Fatalf("--no-github 紧凑卡片高度(%d)应小于普通卡片(%d)", lipgloss.Height(cardNoGH), lipgloss.Height(cardGH))
+	}
+
+	a.cardWidth = 14
+	a.workspaceCounts = map[string]int{"very-long-workspace-name": 12}
+	a.workspaceChecking["very-long-workspace-name"] = true
+	wsSpin := a.renderWorkspaceCard("very-long-workspace-name", false)
+	if !strings.Contains(wsSpin, "…") {
+		t.Fatalf("工作区卡片窄宽度应截断名称: %q", wsSpin)
+	}
+	delete(a.workspaceChecking, "very-long-workspace-name")
+	a.workspaceHasUpdate["very-long-workspace-name"] = true
+	wsUpdate := a.renderWorkspaceCard("very-long-workspace-name", true)
+	if !strings.Contains(wsUpdate, "↓") || !strings.Contains(wsUpdate, "…") {
+		t.Fatalf("有更新的工作区卡片应展示 ↓ 且名称截断: %q", wsUpdate)
+	}
+
+	a.repos = []model.RepoStatus{repo, repoNil}
+	a.filterMode = false
+	a.filterText = " super "
+	filteredLines := a.appendFilterStatusLine([]string{"head"})
+	if len(filteredLines) != 2 || !strings.Contains(filteredLines[1], "过滤: super (1/2)") {
+		t.Fatalf("过滤状态栏内容异常: %#v", filteredLines)
+	}
+
+	a.cfg.WorkspaceMode = true
+	if !strings.Contains(a.buildHomeHelpText(), "退出") {
+		t.Fatalf("工作区模式首页帮助栏应显示 退出: %q", a.buildHomeHelpText())
+	}
+	a.cfg.WorkspaceMode = false
+	if !strings.Contains(a.buildHomeHelpText(), "返回") {
+		t.Fatalf("多工作区首页帮助栏应显示 返回: %q", a.buildHomeHelpText())
+	}
+
+	// 卡片与分支宽度精确边界（击杀 width - 4 / 1+spinner / branchAvail 算术变异）
+	a.repoRefreshing = make(map[string]bool)
+	a.cardWidth = 14
+	fitCard := a.renderCard(model.RepoStatus{Name: "1234567890", Branch: "b", Sync: model.SyncSynced}, false)
+	if !strings.Contains(fitCard, "1234567890") || strings.Contains(fitCard, "…") {
+		t.Fatalf("宽度恰好 10 的仓库名不应截断: %q", fitCard)
+	}
+	cutCard := a.renderCard(model.RepoStatus{Name: "12345678901", Branch: "b", Sync: model.SyncSynced}, false)
+	if !strings.Contains(cutCard, "123456789…") || strings.Contains(cutCard, "12345678901") {
+		t.Fatalf("宽度 11 的仓库名应精确截断为 123456789…: %q", cutCard)
+	}
+
+	a.repoRefreshing["/tmp/spin"] = true
+	spinFit := a.renderCard(model.RepoStatus{Name: "1234567", Path: "/tmp/spin", Branch: "b", Sync: model.SyncSynced}, false)
+	if !strings.Contains(spinFit, "1234567") || strings.Contains(spinFit, "…") {
+		t.Fatalf("带 spinner 时宽度 7 的仓库名不应截断: %q", spinFit)
+	}
+	spinCut := a.renderCard(model.RepoStatus{Name: "12345678", Path: "/tmp/spin", Branch: "b", Sync: model.SyncSynced}, false)
+	if !strings.Contains(spinCut, "123456…") || strings.Contains(spinCut, "12345678") {
+		t.Fatalf("带 spinner 时宽度 8 的仓库名应精确截断为 123456…: %q", spinCut)
+	}
+
+	a.cardWidth = 20
+	branchFit := a.renderCard(model.RepoStatus{Name: "ok", Branch: "12345", Sync: model.SyncSynced}, false)
+	if !strings.Contains(branchFit, "12345") || strings.Contains(branchFit, "…") {
+		t.Fatalf("可用分支宽度 5 时 5 字符分支不应截断: %q", branchFit)
+	}
+	branchCut := a.renderCard(model.RepoStatus{Name: "ok", Branch: "123456", Sync: model.SyncSynced}, false)
+	if !strings.Contains(branchCut, "1234…") || strings.Contains(branchCut, "123456") {
+		t.Fatalf("可用分支宽度 5 时 6 字符分支应精确截断为 1234…: %q", branchCut)
+	}
+
+	// 工作区卡片名称宽度精确边界
+	a.cardWidth = 14
+	a.workspaceChecking = make(map[string]bool)
+	a.workspaceHasUpdate = make(map[string]bool)
+	a.workspaceCounts["1234567890"] = 1
+	a.workspaceCounts["12345678901"] = 1
+	a.workspaceCounts["1234567"] = 1
+	a.workspaceCounts["12345678"] = 1
+	wsExactFit := a.renderWorkspaceCard("1234567890", false)
+	if !strings.Contains(wsExactFit, "1234567890") || strings.Contains(wsExactFit, "…") {
+		t.Fatalf("工作区名恰好 10 字符不应截断: %q", wsExactFit)
+	}
+	wsExactCut := a.renderWorkspaceCard("12345678901", false)
+	if !strings.Contains(wsExactCut, "123456789…") || strings.Contains(wsExactCut, "12345678901") {
+		t.Fatalf("工作区名 11 字符应精确截断为 123456789…: %q", wsExactCut)
+	}
+	a.workspaceChecking["1234567"] = true
+	a.workspaceChecking["12345678"] = true
+	wsSpinFit := a.renderWorkspaceCard("1234567", false)
+	if !strings.Contains(wsSpinFit, "1234567") || strings.Contains(wsSpinFit, "…") {
+		t.Fatalf("带检查动画时 7 字符工作区名不应截断: %q", wsSpinFit)
+	}
+	wsSpinCut := a.renderWorkspaceCard("12345678", false)
+	if !strings.Contains(wsSpinCut, "123456…") || strings.Contains(wsSpinCut, "12345678") {
+		t.Fatalf("带检查动画时 8 字符工作区名应精确截断为 123456…: %q", wsSpinCut)
+	}
+}
+
+func Test_第三批_页签进度条Draft前缀与键盘鼠标交互(t *testing.T) {
+	a := newTestApp()
+	a.width = 100
+	a.height = 20
+
+	// 起始页 PR / Issue 进度指示
+	a.startTab = startTabPR
+	if h, _ := a.buildStartTabsHeader(); strings.Contains(h, "(") {
+		t.Fatalf("空起始 PR 不应显示进度: %q", h)
+	}
+	a.startPRs = []model.AccountPullRequestItem{{Number: 1}, {Number: 2}}
+	a.startPRIdx = 1
+	if h, _ := a.buildStartTabsHeader(); !strings.Contains(h, "(2/2)") {
+		t.Fatalf("起始页 PR 应显示 (2/2): %q", h)
+	}
+	a.startTab = startTabIssue
+	if h, _ := a.buildStartTabsHeader(); strings.Contains(h, "(") {
+		t.Fatalf("空起始 Issues 不应显示进度: %q", h)
+	}
+	a.startIssues = []model.AccountIssueItem{{Number: 9, Title: "t1"}}
+	a.startIssueIdx = 0
+	if h, _ := a.buildStartTabsHeader(); !strings.Contains(h, "(1/1)") {
+		t.Fatalf("起始页 Issues 应显示 (1/1): %q", h)
+	}
+
+	// 详情页进度指示与 [Draft] 前缀
+	a.detailTab = tabPR
+	if a.detailProgressText() != "" {
+		t.Fatalf("空详情 PR 列表进度应为空: %q", a.detailProgressText())
+	}
+	a.prList = []model.PullRequestItem{{Number: 5, Title: "wip", Draft: true}, {Number: 6, Title: "ready"}}
+	a.detailPRIdx = 0
+	if got := a.detailProgressText(); !strings.Contains(got, "(1/2)") {
+		t.Fatalf("详情 PR 进度应为 (1/2): %q", got)
+	}
+	prLines := strings.Join(a.buildDetailPRListLines(10), "\n")
+	if !strings.Contains(prLines, "[Draft] wip") {
+		t.Fatalf("Draft PR 应带 [Draft] 前缀: %q", prLines)
+	}
+	a.detailTab = tabIssue
+	a.issues = nil
+	if got := a.detailProgressText(); got != "" {
+		t.Fatalf("空详情 Issue 列表进度应为空: %q", got)
+	}
+	a.issues = []model.IssueItem{{Number: 8, Title: "bug"}}
+	a.detailISIdx = 0
+	if got := a.detailProgressText(); !strings.Contains(got, "(1/1)") {
+		t.Fatalf("详情 Issue 进度应为 (1/1): %q", got)
+	}
+
+	// 详情页 ctrl+c 退出与 Esc 返回
+	a.screen = screenDetail
+	if _, cmd := a.updateDetail(tea.KeyMsg{Type: tea.KeyEsc}); cmd != nil || a.screen != screenHome {
+		t.Fatalf("详情页 Esc 应返回首页，screen=%v", a.screen)
+	}
+	a.screen = screenDetail
+	if _, cmd := a.updateDetail(tea.KeyMsg{Type: tea.KeyCtrlC}); cmd == nil {
+		t.Fatal("详情页 ctrl+c 应返回退出命令")
+	}
+
+	// Diff 页加载中 / 极小高度 / 键盘面板切换 / ctrl+c / 鼠标滚轮
+	a.screen = screenDiff
+	a.diffSourceScreen = screenDetail
+	a.diffLoading = true
+	if out := a.viewDiff(); !strings.Contains(out, "加载 diff 中...") {
+		t.Fatalf("diffLoading 应渲染加载状态: %q", out)
+	}
+	a.diffLoading = false
+	a.width = 100
+	a.height = 1
+	if out := a.viewDiff(); !strings.Contains(out, "返回") || strings.Contains(out, "滚动") {
+		t.Fatalf("极小高度应仅渲染紧凑返回页脚而不含滚动提示: %q", out)
+	}
+	a.height = 20
+
+	if _, cmd := a.updateDiff(tea.KeyMsg{Type: tea.KeyCtrlC}); cmd == nil {
+		t.Fatal("Diff 页 ctrl+c 应返回退出命令")
+	}
+	a.diffFocusLeft = true
+	a.handleDiffGlobalKey("l", false)
+	if a.diffFocusLeft {
+		t.Fatal("Diff 页 l 键应切至右侧面板")
+	}
+	a.handleDiffGlobalKey("h", false)
+	if !a.diffFocusLeft {
+		t.Fatal("Diff 页 h 键应切回左侧面板")
+	}
+	a.diffTree = &DiffTree{
+		FileList: []string{"a.go"},
+		Files:    []FileDiff{{Path: "a.go", Content: "diff"}},
+	}
+	a.handleDiffLeftPanelKey("enter")
+	if a.diffFocusLeft {
+		t.Fatal("Diff 左侧按 enter 应切焦到右侧面板")
+	}
+	a.handleDiffGlobalKey("esc", false)
+	if a.screen != screenDetail {
+		t.Fatalf("Diff 页 Esc 应返回来源页 screenDetail，实际=%v", a.screen)
+	}
+
+	// 鼠标滚轮：非 Diff 页忽略，Diff 页精确滚动 3 行
+	a.screen = screenHome
+	_, cmdMouseIgnored := a.Update(tea.MouseMsg{Button: tea.MouseButtonWheelDown})
+	if cmdMouseIgnored != nil || a.handleMouseMsg(tea.MouseMsg{Button: tea.MouseButtonWheelDown}) {
+		t.Fatal("非 Diff 页应忽略鼠标事件")
+	}
+	a.screen = screenDiff
+	a.diffViewport.Width = 40
+	a.diffViewport.Height = 5
+	a.diffViewport.SetContent(strings.Repeat("line\n", 30))
+	a.diffViewport.YOffset = 0
+	a.Update(tea.MouseMsg{Button: tea.MouseButtonWheelDown})
+	if a.diffViewport.YOffset != 3 {
+		t.Fatalf("Diff 页滚轮下滚应增加 3 行，实际=%d", a.diffViewport.YOffset)
+	}
+	a.Update(tea.MouseMsg{Button: tea.MouseButtonWheelUp})
+	if a.diffViewport.YOffset != 0 {
+		t.Fatalf("Diff 页滚轮上滚应减少 3 行回 0，实际=%d", a.diffViewport.YOffset)
+	}
+	if a.handleMouseMsg(tea.MouseMsg{Button: tea.MouseButtonLeft}) {
+		t.Fatal("左键点击事件在当前实现应返回 false")
 	}
 }
