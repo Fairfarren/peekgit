@@ -3,10 +3,12 @@ package github
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,6 +33,7 @@ func TestResolveTokenFromEnv(t *testing.T) {
 
 func TestResolveTokenFromGh(t *testing.T) {
 	t.Setenv("GITHUB_TOKEN", "")
+	t.Setenv("GH_TOKEN", "")
 	orig := runGhAuthToken
 	runGhAuthToken = func(context.Context) (string, error) {
 		return "from-gh", nil
@@ -392,6 +395,7 @@ func TestNewWithToken(t *testing.T) {
 	}
 
 	t.Setenv("GITHUB_TOKEN", "")
+	t.Setenv("GH_TOKEN", "")
 	orig := runGhAuthToken
 	runGhAuthToken = func(context.Context) (string, error) {
 		return "", errors.New("err")
@@ -775,5 +779,151 @@ func Test_缓存失效_清库与账号缓存后触发新请求(t *testing.T) {
 	}
 	if searchCalls <= firstSearch {
 		t.Fatalf("预期账号缓存失效后重新搜索，searchCalls=%d first=%d", searchCalls, firstSearch)
+	}
+}
+
+func Test_令牌解析_支持GH_TOKEN与三秒超时(t *testing.T) {
+	t.Setenv("GITHUB_TOKEN", "")
+	t.Setenv("GH_TOKEN", "from-gh-env")
+	if got := ResolveToken(context.Background()); got != "from-gh-env" {
+		t.Fatalf("GH_TOKEN = %q，期望 from-gh-env", got)
+	}
+
+	t.Setenv("GH_TOKEN", "")
+	orig := runGhAuthToken
+	t.Cleanup(func() { runGhAuthToken = orig })
+	var hadDeadline bool
+	runGhAuthToken = func(ctx context.Context) (string, error) {
+		dl, ok := ctx.Deadline()
+		hadDeadline = ok && time.Until(dl) >= time.Second && time.Until(dl) <= 4*time.Second
+		return "from-cli", nil
+	}
+	if got := ResolveToken(context.Background()); !hadDeadline || got != "from-cli" {
+		t.Fatalf("cli token = %q，hadDeadline=%v", got, hadDeadline)
+	}
+}
+
+func Test_仓库Issue分页_过滤PR并遵守数量与页数上限(t *testing.T) {
+	var pageHits atomic.Int32
+	mux := http.NewServeMux()
+	// 仓库 o/r1：第1页全 PR，第2页超 50 条真实 Issue 且带 page=3 链接，应停在 50 条不请求第3页
+	var r1Page3 bool
+	mux.HandleFunc("/api/v3/repos/o/r1/issues", func(w http.ResponseWriter, r *http.Request) {
+		page := r.URL.Query().Get("page")
+		if page == "" || page == "1" {
+			w.Header().Set("Link", `<http://`+r.Host+`/api/v3/repos/o/r1/issues?page=2>; rel="next"`)
+			_, _ = w.Write([]byte(`[{"number":1,"pull_request":{"url":"x"}}]`))
+			return
+		}
+		if page == "2" {
+			w.Header().Set("Link", `<http://`+r.Host+`/api/v3/repos/o/r1/issues?page=3>; rel="next"`)
+			var sb strings.Builder
+			sb.WriteByte('[')
+			for i := 0; i < 55; i++ {
+				if i > 0 {
+					sb.WriteByte(',')
+				}
+				fmt.Fprintf(&sb, `{"number":%d,"title":"is-%d"}`, 10+i, i)
+			}
+			sb.WriteByte(']')
+			_, _ = w.Write([]byte(sb.String()))
+			return
+		}
+		r1Page3 = true
+		_, _ = w.Write([]byte(`[]`))
+	})
+
+	// 仓库 o/r2：持续有下一页且每页仅 1 个真实 Issue，应在 5 页上限停止
+	mux.HandleFunc("/api/v3/repos/o/r2/issues", func(w http.ResponseWriter, r *http.Request) {
+		n := pageHits.Add(1)
+		w.Header().Set("Link", fmt.Sprintf(`<http://%s/api/v3/repos/o/r2/issues?page=%d>; rel="next"`, r.Host, n+1))
+		_, _ = w.Write([]byte(fmt.Sprintf(`[{"number":%d,"title":"item"}]`, n)))
+	})
+
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	ghc, _ := gh.NewClient(nil).WithEnterpriseURLs(srv.URL+"/", srv.URL+"/")
+	c := NewWithClient(ghc)
+
+	got1, err := c.ListIssues(context.Background(), "o", "r1")
+	if err != nil || len(got1) != 50 || got1[0].Number != 10 || r1Page3 {
+		t.Fatalf("跨页与 50 上限异常: len=%d r1Page3=%v err=%v", len(got1), r1Page3, err)
+	}
+
+	got2, err := c.ListIssues(context.Background(), "o", "r2")
+	if err != nil || len(got2) != 5 || pageHits.Load() != 5 {
+		t.Fatalf("5 页上限异常: len=%d hits=%d err=%v", len(got2), pageHits.Load(), err)
+	}
+}
+
+func Test_CI状态汇总与并发账号PR(t *testing.T) {
+	// 1. 单元测试 summarizeCIState 各种组合
+	cases := []struct {
+		name     string
+		runs     []*gh.CheckRun
+		combined *gh.CombinedStatus
+		want     string
+	}{
+		{"空检查项", nil, nil, "UNKNOWN"},
+		{"无状态项的伪pending", nil, &gh.CombinedStatus{State: gh.String("pending")}, "UNKNOWN"},
+		{"有状态项的pending", nil, &gh.CombinedStatus{State: gh.String("pending"), Statuses: []*gh.RepoStatus{{State: gh.String("pending")}}}, "PENDING"},
+		{"combined错误", nil, &gh.CombinedStatus{State: gh.String("error")}, "FAILURE"},
+		{"checkRun进行中覆盖success", []*gh.CheckRun{{Status: gh.String("in_progress")}}, &gh.CombinedStatus{State: gh.String("success")}, "PENDING"},
+		{"checkRun超时覆盖pending", []*gh.CheckRun{{Status: gh.String("completed"), Conclusion: gh.String("timed_out")}}, &gh.CombinedStatus{State: gh.String("pending"), Statuses: []*gh.RepoStatus{{}}}, "FAILURE"},
+		{"checkRun取消", []*gh.CheckRun{{Status: gh.String("completed"), Conclusion: gh.String("cancelled")}}, nil, "FAILURE"},
+		{"checkRun需操作", []*gh.CheckRun{{Status: gh.String("completed"), Conclusion: gh.String("action_required")}}, nil, "FAILURE"},
+		{"checkRun跳过与中性视作成功", []*gh.CheckRun{{Status: gh.String("completed"), Conclusion: gh.String("skipped")}, {Status: gh.String("completed"), Conclusion: gh.String("neutral")}}, nil, "SUCCESS"},
+		{"checkRun未知结论", []*gh.CheckRun{{Status: gh.String("completed"), Conclusion: gh.String("stale")}}, nil, "UNKNOWN"},
+	}
+	for _, tc := range cases {
+		if got := summarizeCIState(tc.runs, tc.combined); got != tc.want {
+			t.Fatalf("%s: got %s, want %s", tc.name, got, tc.want)
+		}
+	}
+
+	// 2. 端到端测试 ListMyPullRequests 并发拉取与 CheckRuns 覆盖 CombinedStatus
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v3/user", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"login":"tester"}`))
+	})
+	mux.HandleFunc("/api/v3/search/issues", func(w http.ResponseWriter, _ *http.Request) {
+		var sb strings.Builder
+		sb.WriteString(`{"items":[`)
+		for i := 1; i <= 7; i++ {
+			if i > 1 {
+				sb.WriteByte(',')
+			}
+			fmt.Fprintf(&sb, `{"number":%d,"state":"open","title":"pr-%d","pull_request":{},"repository_url":"https://api.github.com/repos/o/r"}`, i, i)
+		}
+		sb.WriteString(`]}`)
+		_, _ = w.Write([]byte(sb.String()))
+	})
+	mux.HandleFunc("/api/v3/repos/o/r/pulls/", func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/pulls/1") {
+			_, _ = w.Write([]byte(`{"number":1,"head":{"sha":"sha-fail"}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"number":2,"head":{"sha":"sha-ok"}}`))
+	})
+	mux.HandleFunc("/api/v3/repos/o/r/commits/sha-fail/check-runs", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"check_runs":[{"status":"completed","conclusion":"failure"}]}`))
+	})
+	mux.HandleFunc("/api/v3/repos/o/r/commits/sha-ok/check-runs", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"check_runs":[{"status":"completed","conclusion":"success"}]}`))
+	})
+	mux.HandleFunc("/api/v3/repos/o/r/commits/", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"state":"success"}`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	ghc, _ := gh.NewClient(nil).WithEnterpriseURLs(srv.URL+"/", srv.URL+"/")
+	c := NewWithClient(ghc)
+	prs, err := c.ListMyPullRequests(context.Background())
+	if err != nil || len(prs) != 7 {
+		t.Fatalf("并发 PR 数 = %d，err = %v", len(prs), err)
+	}
+	if prs[0].CIStatus != "FAILURE" || prs[6].Number != 7 || prs[6].CIStatus != "SUCCESS" {
+		t.Fatalf("并发结果顺序或状态错误: first=%+v last=%+v", prs[0], prs[6])
 	}
 }

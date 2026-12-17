@@ -136,11 +136,6 @@ func TestAppViewsAllScreens(t *testing.T) {
 	if v := a.View(); v == "" {
 		t.Fatal("empty view for screenDiff split focusRight")
 	}
-	a.searchMode = true
-	a.searchInput = "query"
-	if v := a.View(); v == "" {
-		t.Fatal("empty view for screenDiff searchMode")
-	}
 }
 
 func TestAppKeyHandlingWorkspacesScreen(t *testing.T) {
@@ -418,14 +413,6 @@ func TestAppKeyHandlingDiffScreen(t *testing.T) {
 	a.Update(tea.KeyMsg{Type: tea.KeyUp})
 	a.Update(tea.KeyMsg{Type: tea.KeyCtrlD})
 	a.Update(tea.KeyMsg{Type: tea.KeyCtrlU})
-
-	// search keys
-	a.searchMode = true
-	a.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
-	a.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if a.searchMode {
-		t.Fatal("expected searchMode false after enter")
-	}
 
 	// exit diff
 	a.diffSourceScreen = screenDetail
@@ -765,14 +752,14 @@ func TestAppHelpers(t *testing.T) {
 		t.Fatalf("expected ellipsis: %q", tr)
 	}
 
-	// maxIssueNumberWidthDetail & maxPRNumberWidthDetail
+	// maxIDWidth
 	a := newTestApp()
 	a.issues = []model.IssueItem{{Number: 12345}, {Number: 9}}
-	if w := maxIssueNumberWidthDetail(a.issues); w != 6 {
+	if w := maxIDWidth(a.issues, func(it model.IssueItem) int { return it.Number }); w != 6 {
 		t.Fatalf("expected 6 (#12345), got %d", w)
 	}
 	a.prList = []model.PullRequestItem{{Number: 123}, {Number: 4567}}
-	if w := maxPRNumberWidthDetail(a.prList); w != 5 {
+	if w := maxIDWidth(a.prList, func(it model.PullRequestItem) int { return it.Number }); w != 5 {
 		t.Fatalf("expected 5 (#4567), got %d", w)
 	}
 
@@ -800,12 +787,6 @@ func TestAppHelpers(t *testing.T) {
 	if s := composeWithFooter(5, []string{"line1", "line2", "line3", "line4", "line5"}, "footer"); s == "" {
 		t.Fatal("expected composed text")
 	}
-
-	// setSearch & jumpMatch
-	a.setSearch("test")
-	a.jumpMatch(1)
-	a.jumpMatch(-1)
-	a.setSearch("")
 }
 
 func TestBrowserOpenCmdForOS(t *testing.T) {
@@ -1006,16 +987,6 @@ func TestUpdateWorkspacesKeyHandling(t *testing.T) {
 	m, cmd := a.updateWorkspaces(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'z'}})
 	if m != a || cmd != nil {
 		t.Fatalf("expected unchanged app for unhandled key in updateWorkspaces")
-	}
-}
-
-func TestUpdateSearchInputEsc(t *testing.T) {
-	a := newTestApp()
-	a.searchMode = true
-	a.searchInput = "search text"
-	a.updateSearchInput(tea.KeyMsg{Type: tea.KeyEsc})
-	if a.searchMode || a.searchInput != "" {
-		t.Fatalf("expected searchMode=false and empty searchInput, got %v, %q", a.searchMode, a.searchInput)
 	}
 }
 
@@ -1649,26 +1620,6 @@ func TestRecomputeGridBranches(t *testing.T) {
 	a.recomputeGrid()
 	if a.selectedIndex != 0 {
 		t.Fatalf("expected selectedIndex=0")
-	}
-}
-
-func TestSetSearchDiffTreeFiles(t *testing.T) {
-	a := newTestApp()
-	a.diffContent = ""
-	a.diffTree = &DiffTree{
-		Files: []FileDiff{
-			{Path: "f1.go", Content: "package main\n\nfunc SearchKeyword() {}"},
-		},
-	}
-	a.setSearch("SearchKeyword")
-	if len(a.matches) != 1 {
-		t.Fatalf("expected 1 match in diffTree files, got %d", len(a.matches))
-	}
-
-	a.matches = nil
-	a.jumpMatch(1)
-	if a.matchIdx != -1 && len(a.matches) != 0 {
-		t.Fatalf("unexpected jump on empty matches")
 	}
 }
 

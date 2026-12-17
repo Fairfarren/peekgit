@@ -29,7 +29,14 @@ func TestRunHelpFlag(t *testing.T) {
 	}
 }
 
+func isolateConfigEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("HOME", t.TempDir())
+}
+
 func TestRunSuccess(t *testing.T) {
+	isolateConfigEnv(t)
 	orig := runProgram
 	runProgram = func(_ tea.Model, _ ...tea.ProgramOption) error { return nil }
 	defer func() { runProgram = orig }()
@@ -42,6 +49,7 @@ func TestRunSuccess(t *testing.T) {
 }
 
 func TestRunProgramFailure(t *testing.T) {
+	isolateConfigEnv(t)
 	orig := runProgram
 	runProgram = func(_ tea.Model, _ ...tea.ProgramOption) error { return errors.New("boom") }
 	defer func() { runProgram = orig }()
@@ -62,6 +70,7 @@ func TestRunVersion(t *testing.T) {
 }
 
 func TestMainFunction(t *testing.T) {
+	isolateConfigEnv(t)
 	origExit := osExit
 	origProgram := runProgram
 	origArgs := os.Args

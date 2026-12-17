@@ -32,7 +32,6 @@ type DiffNode struct {
 	IsDir    bool
 	Children []*DiffNode
 	File     *FileDiff // nil for directories
-	Expanded bool      // for directories
 }
 
 // ParseDiff parses raw diff content and extracts file diffs
@@ -173,7 +172,6 @@ func buildTree(files []FileDiff) *DiffNode {
 		Name:     "",
 		IsDir:    true,
 		Children: []*DiffNode{},
-		Expanded: true,
 	}
 
 	for i := range files {
@@ -216,7 +214,6 @@ func addPathToTree(root *DiffNode, file *FileDiff) {
 					Name:     part,
 					IsDir:    true,
 					Children: []*DiffNode{},
-					Expanded: true,
 				}
 				current.Children = append(current.Children, newDir)
 				current = newDir
@@ -263,16 +260,6 @@ func flattenNode(node *DiffNode, result *[]string) {
 	for _, child := range node.Children {
 		flattenNode(child, result)
 	}
-}
-
-// GetFileContent returns the diff content for a specific file path
-func (dt *DiffTree) GetFileContent(path string) string {
-	for _, f := range dt.Files {
-		if f.Path == path {
-			return f.Content
-		}
-	}
-	return ""
 }
 
 // GetFileByIndex returns the file at the given index in the flattened list

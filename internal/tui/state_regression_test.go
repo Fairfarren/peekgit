@@ -239,44 +239,6 @@ func Test_差异导航_窗口边界与文件首尾(t *testing.T) {
 	}
 }
 
-func Test_差异搜索_匹配顺序与双向循环(t *testing.T) {
-	a := fixtureApp()
-	a.screen = screenDiff
-	a.diffContent = "hit\n空\nhit\n空\nhit"
-	a.diffViewport.SetContent(a.diffContent)
-	a.diffViewport.Height = 1
-	a.searchMode = true
-	a.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("hit")})
-	a.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	for _, tc := range []struct {
-		key           rune
-		index, offset int
-	}{{'n', 1, 2}, {'n', 2, 4}, {'n', 0, 0}, {'N', 2, 4}} {
-		if tc.key == 'n' {
-			a.jumpMatch(1)
-		} else {
-			a.jumpMatch(-1)
-		}
-
-		if a.matchIdx != tc.index || a.diffViewport.YOffset != tc.offset {
-			t.Fatalf("匹配索引 = %d，滚动行 = %d", a.matchIdx, a.diffViewport.YOffset)
-		}
-	}
-}
-
-func Test_空搜索_恢复无匹配索引(t *testing.T) {
-	a := fixtureApp()
-	a.screen = screenDiff
-	a.matchIdx = 3
-	a.searchMode = true
-
-	a.Update(tea.KeyMsg{Type: tea.KeyEnter})
-
-	if a.matchIdx != -1 {
-		t.Fatalf("匹配索引 = %d", a.matchIdx)
-	}
-}
-
 func Test_筛选收缩_选择回到最后匹配仓库(t *testing.T) {
 	a := fixtureApp()
 	a.screen = screenHome

@@ -28,19 +28,38 @@ type Config struct {
 	WorkspaceMode  bool
 	WorkspaceDepth int
 	WorkspaceRoot  string
+	ConfigPath     string
 	Global         GlobalConfig
 }
 
 var readConfigFile = os.ReadFile
 
-// LoadGlobalConfig 读取用户目录中的全局配置。
-func LoadGlobalConfig() (GlobalConfig, error) {
+// ResolveConfigPath 解析全局配置文件路径，优先级：命令行指定 -> XDG_CONFIG_HOME -> ~/.config。
+func ResolveConfigPath(customPath string) (string, error) {
+	if trimmed := strings.TrimSpace(customPath); trimmed != "" {
+		return trimmed, nil
+	}
+	if xdg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdg != "" {
+		return filepath.Join(xdg, "peekgit", "config.json"), nil
+	}
 	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".config", "peekgit", "config.json"), nil
+}
+
+// LoadGlobalConfig 读取全局配置。
+func LoadGlobalConfig() (GlobalConfig, error) {
+	configPath, err := ResolveConfigPath("")
 	if err != nil {
 		return GlobalConfig{}, err
 	}
-	configPath := filepath.Join(home, ".config", "peekgit", "config.json")
+	return LoadGlobalConfigFromPath(configPath)
+}
 
+// LoadGlobalConfigFromPath 从指定路径读取全局配置。
+func LoadGlobalConfigFromPath(configPath string) (GlobalConfig, error) {
 	data, err := readConfigFile(configPath)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -53,8 +72,12 @@ func LoadGlobalConfig() (GlobalConfig, error) {
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return GlobalConfig{}, err
 	}
-
-	expandTilde(&cfg, home)
+	if cfg.Workspaces == nil {
+		cfg.Workspaces = make(WorkspaceMap)
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		expandTilde(&cfg, home)
+	}
 	return cfg, nil
 }
 
@@ -83,6 +106,7 @@ func Parse(args []string) (Config, error) {
 	concurrency := fs.Int("concurrency", DefaultConcurrency, "并发 fetch 数量")
 	noGitHub := fs.Bool("no-github", false, "禁用 GitHub 功能（PR、Issues）")
 	workspaceDepth := fs.Int("workspaces", 0, "扫描当前目录为工作区；支持可选深度（默认深度为 1）")
+	configPath := fs.String("config", "", "指定配置文件路径")
 	showVersion := fs.Bool("version", false, "显示版本信息并退出")
 	vShort := fs.Bool("v", false, "显示版本信息并退出")
 
@@ -107,7 +131,7 @@ func Parse(args []string) (Config, error) {
 		return buildWorkspaceConfig(*interval, *concurrency, *noGitHub, *workspaceDepth)
 	}
 
-	globalCfg, err := LoadGlobalConfig()
+	resolvedPath, globalCfg, err := loadConfiguredGlobal(*configPath)
 	if err != nil {
 		return Config{}, err
 	}
@@ -119,8 +143,21 @@ func Parse(args []string) (Config, error) {
 		WorkspaceMode:  false,
 		WorkspaceDepth: 0,
 		WorkspaceRoot:  "",
+		ConfigPath:     resolvedPath,
 		Global:         globalCfg,
 	}, nil
+}
+
+func loadConfiguredGlobal(customPath string) (string, GlobalConfig, error) {
+	resolved, err := ResolveConfigPath(customPath)
+	if err != nil {
+		return "", GlobalConfig{}, err
+	}
+	globalCfg, err := LoadGlobalConfigFromPath(resolved)
+	if err != nil {
+		return "", GlobalConfig{}, err
+	}
+	return resolved, globalCfg, nil
 }
 
 func validateLimits(interval, concurrency *int) {

@@ -61,21 +61,6 @@ func TestBuildDiffTree(t *testing.T) {
 	}
 }
 
-func TestGetFileContent(t *testing.T) {
-	dt := &DiffTree{
-		Files: []FileDiff{
-			{Path: "test.go", Content: "hello"},
-		},
-	}
-
-	if dt.GetFileContent("test.go") != "hello" {
-		t.Fatalf("expected hello")
-	}
-	if dt.GetFileContent("nonexistent") != "" {
-		t.Fatalf("expected empty")
-	}
-}
-
 func TestParseDiffExtended(t *testing.T) {
 	raw := `diff --git a/deleted.go b/dev/null
 deleted file mode 100644

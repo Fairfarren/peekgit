@@ -4,10 +4,14 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/Fairfarren/peekgit/internal/config"
 	"github.com/Fairfarren/peekgit/internal/gitcli"
 	"github.com/Fairfarren/peekgit/internal/model"
 	ghprovider "github.com/Fairfarren/peekgit/internal/provider/github"
@@ -314,5 +318,94 @@ func Test_越界选择与序号递增_边界动作不越界且精准递增(t *te
 	renderedTree := b.renderFileTree(30, 3)
 	if !strings.Contains(renderedTree, "3.go") || !strings.Contains(renderedTree, "5.go") {
 		t.Fatalf("越界偏移应钳制显示最后 3 行，实际=%q", renderedTree)
+	}
+}
+
+func Test_工作区计数去重与配置Stat热加载(t *testing.T) {
+	// 1. 工作区同时包含通配符和子仓库路径时应去重计数
+	root := t.TempDir()
+	repo1 := filepath.Join(root, "repo1")
+	if err := os.MkdirAll(filepath.Join(repo1, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	counts := calcWorkspaceCounts(config.WorkspaceMap{
+		"ws": {filepath.Join(root, "*"), repo1},
+	}, []string{"ws"})
+	if counts["ws"] != 1 {
+		t.Fatalf("工作区去重计数 = %d，期望 1", counts["ws"])
+	}
+
+	// 2. --config 模式初始化记录文件状态，文件未变化时跳过读取与解析
+	cfgPath := filepath.Join(t.TempDir(), "custom.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"workspaces":{"alpha":[]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Parse([]string{"--config", cfgPath, "--no-github"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := New(cfg)
+
+	msgUnchanged := a.reloadGlobalConfigCmd()().(configReloadedMsg)
+	if !msgUnchanged.unchanged {
+		t.Fatalf("配置未变更应返回 unchanged=true，实际 = %+v", msgUnchanged)
+	}
+	if cmd := a.handleConfigReloaded(msgUnchanged); cmd != nil {
+		t.Fatal("unchanged 消息不应产生任何命令")
+	}
+
+	// 修改文件并确保 ModTime/Size 发生变化后，触发热重载并更新 configState
+	if err := os.WriteFile(cfgPath, []byte(`{"workspaces":{"beta":[]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	future := time.Now().Add(5 * time.Second)
+	_ = os.Chtimes(cfgPath, future, future)
+
+	msgChanged := a.reloadGlobalConfigCmd()().(configReloadedMsg)
+	if msgChanged.unchanged || msgChanged.err != nil {
+		t.Fatalf("配置已修改应重新加载，实际 = %+v", msgChanged)
+	}
+	a.handleConfigReloaded(msgChanged)
+	if len(a.workspaces) != 1 || a.workspaces[0] != "beta" {
+		t.Fatalf("热重载后工作区 = %v，期望 [beta]", a.workspaces)
+	}
+
+	// 再次未变更时命中新缓存状态
+	if second := a.reloadGlobalConfigCmd()().(configReloadedMsg); !second.unchanged {
+		t.Fatalf("二次轮询未修改应返回 unchanged=true，实际 = %+v", second)
+	}
+
+	// 配置文件被删除后，stat 报 IsNotExist 应视作状态变更并回退为空工作区
+	if err := os.Remove(cfgPath); err != nil {
+		t.Fatal(err)
+	}
+	msgRemoved := a.reloadGlobalConfigCmd()().(configReloadedMsg)
+	if msgRemoved.unchanged || msgRemoved.err != nil {
+		t.Fatalf("配置文件删除后应重载，实际 = %+v", msgRemoved)
+	}
+	a.handleConfigReloaded(msgRemoved)
+	if len(a.workspaces) != 0 || a.configState.exists {
+		t.Fatalf("配置删除后工作区应清空且 exists=false，workspaces=%v state=%+v", a.workspaces, a.configState)
+	}
+
+	// 3. statFile 出错与默认路径解析出错分支
+	origStat := statFile
+	t.Cleanup(func() { statFile = origStat })
+	statFile = func(string) (os.FileInfo, error) {
+		return nil, errors.New("stat 拒绝访问")
+	}
+	msgStatErr := a.reloadGlobalConfigCmd()().(configReloadedMsg)
+	if msgStatErr.err == nil {
+		t.Fatal("stat 失败应返回错误")
+	}
+
+	statFile = origStat
+	t.Setenv("HOME", "")
+	t.Setenv("USERPROFILE", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	aNoPath := New(config.Config{NoGitHub: true})
+	msgResolveErr := aNoPath.reloadGlobalConfigCmd()().(configReloadedMsg)
+	if msgResolveErr.err == nil {
+		t.Fatal("无法解析配置路径时应返回错误")
 	}
 }
