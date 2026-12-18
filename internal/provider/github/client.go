@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Fairfarren/peekgit/internal/cache"
@@ -75,7 +76,12 @@ func ResolveToken(ctx context.Context) string {
 	if token := strings.TrimSpace(os.Getenv("GITHUB_TOKEN")); token != "" {
 		return token
 	}
-	token, err := runGhAuthToken(ctx)
+	if token := strings.TrimSpace(os.Getenv("GH_TOKEN")); token != "" {
+		return token
+	}
+	ghCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	token, err := runGhAuthToken(ghCtx)
 	if err != nil {
 		return ""
 	}
@@ -83,6 +89,25 @@ func ResolveToken(ctx context.Context) string {
 }
 
 func (c *Client) Authenticated() bool { return c.auth && c.client != nil }
+
+func (c *Client) InvalidateRepo(owner string, repo string) {
+	cacheKey := owner + "/" + repo
+	if c.prCache != nil {
+		c.prCache.Delete(cacheKey)
+	}
+	if c.issueCache != nil {
+		c.issueCache.Delete(cacheKey)
+	}
+}
+
+func (c *Client) InvalidateAccount() {
+	if c.myPRCache != nil {
+		c.myPRCache.Clear()
+	}
+	if c.myIssueCache != nil {
+		c.myIssueCache.Clear()
+	}
+}
 
 func (c *Client) ListPRs(ctx context.Context, owner string, repo string) ([]model.PullRequestItem, error) {
 	if !c.Authenticated() {
@@ -122,12 +147,26 @@ func (c *Client) ListIssues(ctx context.Context, owner string, repo string) ([]m
 	if v, ok := c.issueCache.Get(cacheKey, time.Now()); ok {
 		return v, nil
 	}
-	opt := &gh.IssueListByRepoOptions{State: "open", ListOptions: gh.ListOptions{PerPage: 50}}
-	items, _, err := c.client.Issues.ListByRepo(ctx, owner, repo, opt)
-	if err != nil {
-		return nil, err
+	const targetCount = 50
+	const maxPages = 5
+	opt := &gh.IssueListByRepoOptions{State: "open", ListOptions: gh.ListOptions{PerPage: targetCount}}
+	out := make([]model.IssueItem, 0, targetCount)
+	for page := 0; page < maxPages; page++ {
+		items, resp, err := c.client.Issues.ListByRepo(ctx, owner, repo, opt)
+		if err != nil {
+			return nil, err
+		}
+		out = appendIssuesPage(out, items, targetCount)
+		if len(out) >= targetCount || resp.NextPage == 0 {
+			break
+		}
+		opt.Page = resp.NextPage
 	}
-	out := make([]model.IssueItem, 0, len(items))
+	c.issueCache.Set(cacheKey, out, time.Now())
+	return out, nil
+}
+
+func appendIssuesPage(dst []model.IssueItem, items []*gh.Issue, limit int) []model.IssueItem {
 	for _, it := range items {
 		if it.IsPullRequest() {
 			continue
@@ -136,7 +175,7 @@ func (c *Client) ListIssues(ctx context.Context, owner string, repo string) ([]m
 		for _, l := range it.Labels {
 			labels = append(labels, l.GetName())
 		}
-		out = append(out, model.IssueItem{
+		dst = append(dst, model.IssueItem{
 			Number:    it.GetNumber(),
 			Title:     it.GetTitle(),
 			Labels:    labels,
@@ -144,9 +183,11 @@ func (c *Client) ListIssues(ctx context.Context, owner string, repo string) ([]m
 			HTMLURL:   it.GetHTMLURL(),
 			Body:      it.GetBody(),
 		})
+		if len(dst) >= limit {
+			break
+		}
 	}
-	c.issueCache.Set(cacheKey, out, time.Now())
-	return out, nil
+	return dst
 }
 
 func (c *Client) PullRequestDiff(ctx context.Context, owner string, repo string, number int) (string, error) {
@@ -208,10 +249,26 @@ func (c *Client) ListMyPullRequests(ctx context.Context) ([]model.AccountPullReq
 		return nil, err
 	}
 
+	const maxConcurrency = 5
+	items := make([]model.AccountPullRequestItem, len(result.Issues))
+	keep := make([]bool, len(result.Issues))
+	sem := make(chan struct{}, maxConcurrency)
+	var wg sync.WaitGroup
+	for i, it := range result.Issues {
+		wg.Add(1)
+		go func(idx int, issue *gh.Issue) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			items[idx], keep[idx] = c.parseAccountPRItem(ctx, issue)
+		}(i, it)
+	}
+	wg.Wait()
+
 	out := make([]model.AccountPullRequestItem, 0, len(result.Issues))
-	for _, it := range result.Issues {
-		if item, ok := c.parseAccountPRItem(ctx, it); ok {
-			out = append(out, item)
+	for i, ok := range keep {
+		if ok {
+			out = append(out, items[i])
 		}
 	}
 
@@ -385,15 +442,70 @@ func (c *Client) pullRequestCIState(ctx context.Context, repoFull string, number
 	if sha == "" {
 		return "UNKNOWN"
 	}
-	status, _, err := c.client.Repositories.GetCombinedStatus(ctx, owner, repo, sha, nil)
-	if err != nil {
+	var checkRuns []*gh.CheckRun
+	if cr, _, crErr := c.client.Checks.ListCheckRunsForRef(ctx, owner, repo, sha, nil); crErr == nil {
+		checkRuns = cr.CheckRuns
+	}
+	var combined *gh.CombinedStatus
+	if st, _, stErr := c.client.Repositories.GetCombinedStatus(ctx, owner, repo, sha, nil); stErr == nil {
+		combined = st
+	}
+	return summarizeCIState(checkRuns, combined)
+}
+
+func summarizeCIState(checkRuns []*gh.CheckRun, combined *gh.CombinedStatus) string {
+	return mergeCIState(summarizeCheckRuns(checkRuns), classifyCombinedStatus(combined))
+}
+
+func summarizeCheckRuns(checkRuns []*gh.CheckRun) string {
+	best := "UNKNOWN"
+	for _, cr := range checkRuns {
+		best = mergeCIState(best, classifyCheckRun(cr))
+	}
+	return best
+}
+
+func classifyCheckRun(cr *gh.CheckRun) string {
+	status := strings.ToLower(strings.TrimSpace(cr.GetStatus()))
+	if status != "completed" {
+		return "PENDING"
+	}
+	switch strings.ToLower(strings.TrimSpace(cr.GetConclusion())) {
+	case "failure", "timed_out", "cancelled", "action_required":
+		return "FAILURE"
+	case "success", "neutral", "skipped":
+		return "SUCCESS"
+	default:
 		return "UNKNOWN"
 	}
-	state := strings.ToUpper(strings.TrimSpace(status.GetState()))
-	if state == "" {
+}
+
+func classifyCombinedStatus(combined *gh.CombinedStatus) string {
+	if combined == nil {
 		return "UNKNOWN"
 	}
-	return state
+	switch strings.ToLower(strings.TrimSpace(combined.GetState())) {
+	case "failure", "error":
+		return "FAILURE"
+	case "pending":
+		if len(combined.Statuses) > 0 {
+			return "PENDING"
+		}
+		return "UNKNOWN"
+	case "success":
+		return "SUCCESS"
+	default:
+		return "UNKNOWN"
+	}
+}
+
+func mergeCIState(a, b string) string {
+	for _, target := range []string{"FAILURE", "PENDING", "SUCCESS"} {
+		if a == target || b == target {
+			return target
+		}
+	}
+	return "UNKNOWN"
 }
 
 func (c *Client) currentViewerLogin(ctx context.Context) (string, error) {

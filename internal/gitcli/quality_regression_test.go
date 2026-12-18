@@ -5,11 +5,8 @@ import (
 	"errors"
 	"io"
 	"os/exec"
-	"reflect"
 	"testing"
 	"time"
-
-	"github.com/Fairfarren/peekgit/internal/model"
 )
 
 func Test_命令失败_保留标准错误或执行错误(t *testing.T) {
@@ -25,7 +22,7 @@ func Test_命令失败_保留标准错误或执行错误(t *testing.T) {
 			}
 			t.Cleanup(func() { runGitCommand = original })
 
-			err := New().CheckoutBranch(context.Background(), "", "main")
+			err := New().Pull(context.Background(), "")
 
 			if err == nil || err.Error() != tc.want {
 				t.Fatalf("错误 = %v，期望 %s", err, tc.want)
@@ -61,25 +58,6 @@ func Test_刷新仓库_使用显式上游或回退分支(t *testing.T) {
 	}
 }
 
-func Test_分支列表_保留同步状态与错误回退(t *testing.T) {
-	fx := fakeExec{out: map[string]string{
-		"for-each-ref --format=%(refname:short)|%(upstream:short)|%(HEAD) refs/heads": "main|origin/main|*\nlocal||\nbroken|origin/broken|",
-		"rev-list --left-right --count HEAD...origin/main":                            "2 3",
-		"rev-list --left-right --count HEAD...":                                       "9 9",
-	}, err: map[string]error{"rev-list --left-right --count HEAD...origin/broken": errors.New("读取失败")}}
-	want := []model.BranchInfo{
-		{Name: "main", Upstream: "origin/main", Current: true, Dirty: true, Ahead: 2, Behind: 3, SyncSymbol: "↑2 ↓3"},
-		{Name: "local", Dirty: true, SyncSymbol: "—"},
-		{Name: "broken", Upstream: "origin/broken", Dirty: true, SyncSymbol: "—"},
-	}
-
-	got, err := NewWithExecutor(fx).ListBranches(context.Background(), "仓库路径", true)
-
-	if err != nil || !reflect.DeepEqual(got, want) {
-		t.Fatalf("分支 = %+v，错误 = %v", got, err)
-	}
-}
-
 type deadlineExecutor struct{}
 
 func (deadlineExecutor) Run(ctx context.Context, _ string, args ...string) (string, error) {
@@ -101,16 +79,9 @@ func (deadlineExecutor) Run(ctx context.Context, _ string, args ...string) (stri
 
 func Test_远程探测_为请求保留三秒预算(t *testing.T) {
 	cli := NewWithExecutor(deadlineExecutor{})
-	for _, tc := range []struct {
-		name  string
-		probe func(context.Context, string) bool
-	}{{"待同步", cli.HasPendingChanges}, {"远程更新", cli.HasRemoteUpdate}} {
-		t.Run(tc.name, func(t *testing.T) {
-			got := tc.probe(context.Background(), "仓库路径")
+	got := cli.HasRemoteUpdate(context.Background(), "仓库路径")
 
-			if !got {
-				t.Fatal("请求因超时预算错误而丢失更新")
-			}
-		})
+	if !got {
+		t.Fatal("请求因超时预算错误而丢失更新")
 	}
 }

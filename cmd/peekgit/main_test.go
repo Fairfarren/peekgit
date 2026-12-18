@@ -11,57 +11,76 @@ import (
 )
 
 func TestRunInvalidFlag(t *testing.T) {
-	buf := bytes.NewBuffer(nil)
-	code := run([]string{"--unknown"}, buf)
-	if code != 2 {
-		t.Fatalf("code=%d", code)
+	out := bytes.NewBuffer(nil)
+	errBuf := bytes.NewBuffer(nil)
+	code := run([]string{"--unknown"}, out, errBuf)
+	if code != 2 || !strings.Contains(errBuf.String(), "参数解析失败") {
+		t.Fatalf("code=%d err=%q", code, errBuf.String())
+	}
+
+	errPos := bytes.NewBuffer(nil)
+	if codePos := run([]string{"extra"}, out, errPos); codePos != 2 || !strings.Contains(errPos.String(), "不支持未知参数") {
+		t.Fatalf("位置参数 code=%d err=%q", codePos, errPos.String())
 	}
 }
 
 func TestRunHelpFlag(t *testing.T) {
-	buf := bytes.NewBuffer(nil)
-	code := run([]string{"-h"}, buf)
+	out := bytes.NewBuffer(nil)
+	errBuf := bytes.NewBuffer(nil)
+	code := run([]string{"-h"}, out, errBuf)
 	if code != 0 {
 		t.Fatalf("code=%d", code)
 	}
-	if buf.Len() != 0 {
-		t.Fatalf("unexpected error output: %q", buf.String())
+	if out.Len() != 0 || !strings.Contains(errBuf.String(), "PeekGit") {
+		t.Fatalf("out=%q err=%q", out.String(), errBuf.String())
 	}
 }
 
+func isolateConfigEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("HOME", t.TempDir())
+}
+
 func TestRunSuccess(t *testing.T) {
+	isolateConfigEnv(t)
 	orig := runProgram
 	runProgram = func(_ tea.Model, _ ...tea.ProgramOption) error { return nil }
 	defer func() { runProgram = orig }()
 
-	buf := bytes.NewBuffer(nil)
-	code := run([]string{"--no-github"}, buf)
+	out := bytes.NewBuffer(nil)
+	errBuf := bytes.NewBuffer(nil)
+	code := run([]string{"--no-github"}, out, errBuf)
 	if code != 0 {
 		t.Fatalf("code=%d", code)
 	}
 }
 
 func TestRunProgramFailure(t *testing.T) {
+	isolateConfigEnv(t)
 	orig := runProgram
 	runProgram = func(_ tea.Model, _ ...tea.ProgramOption) error { return errors.New("boom") }
 	defer func() { runProgram = orig }()
 
-	buf := bytes.NewBuffer(nil)
-	code := run([]string{"--no-github"}, buf)
+	out := bytes.NewBuffer(nil)
+	errBuf := bytes.NewBuffer(nil)
+	code := run([]string{"--no-github"}, out, errBuf)
 	if code != 1 {
 		t.Fatalf("code=%d", code)
 	}
 }
 
 func TestRunVersion(t *testing.T) {
-	buf := bytes.NewBuffer(nil)
-	code := run([]string{"--version"}, buf)
-	if code != 0 {
-		t.Fatalf("code=%d", code)
+	out := bytes.NewBuffer(nil)
+	errBuf := bytes.NewBuffer(nil)
+	code := run([]string{"--version"}, out, errBuf)
+	if code != 0 || !strings.Contains(out.String(), "peekgit version") || errBuf.Len() != 0 {
+		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errBuf.String())
 	}
 }
 
 func TestMainFunction(t *testing.T) {
+	isolateConfigEnv(t)
 	origExit := osExit
 	origProgram := runProgram
 	origArgs := os.Args

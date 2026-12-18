@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -31,6 +32,7 @@ type osExecutor struct{}
 func (o osExecutor) Run(ctx context.Context, dir string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 	var out bytes.Buffer
 	var stderr bytes.Buffer
 	cmd.Stdout = &out
@@ -165,23 +167,41 @@ func ParseOwnerRepo(remoteURL string) (string, string, error) {
 	s := strings.TrimSpace(remoteURL)
 	s = strings.TrimSuffix(s, ".git")
 
-	if strings.HasPrefix(s, "git@github.com:") {
-		rest := strings.TrimPrefix(s, "git@github.com:")
-		parts := splitGitHubPath(rest)
-		if len(parts) >= 2 {
-			return parts[0], parts[1], nil
+	rest, ok := extractGitHubPath(s)
+	if !ok {
+		return "", "", errors.New("unsupported remote url")
+	}
+	parts := splitGitHubPath(rest)
+	if len(parts) < 2 {
+		return "", "", errors.New("unsupported remote url")
+	}
+	return parts[0], parts[1], nil
+}
+
+func extractGitHubPath(s string) (string, bool) {
+	if scheme, rest, ok := strings.Cut(s, "://"); ok {
+		switch strings.ToLower(scheme) {
+		case "https", "http", "ssh", "git":
+			return splitHostAndPath(rest, "/")
+		default:
+			return "", false
 		}
 	}
+	return splitHostAndPath(s, ":")
+}
 
-	if strings.HasPrefix(s, "https://github.com/") {
-		rest := strings.TrimPrefix(s, "https://github.com/")
-		parts := splitGitHubPath(rest)
-		if len(parts) >= 2 {
-			return parts[0], parts[1], nil
-		}
+func splitHostAndPath(hostAndPath, sep string) (string, bool) {
+	host, path, ok := strings.Cut(hostAndPath, sep)
+	if !ok {
+		return "", false
 	}
-
-	return "", "", errors.New("unsupported remote url")
+	if _, after, hasAt := strings.Cut(host, "@"); hasAt {
+		host = after
+	}
+	if !strings.EqualFold(host, "github.com") {
+		return "", false
+	}
+	return path, true
 }
 
 func splitGitHubPath(path string) []string {
@@ -200,86 +220,10 @@ func splitGitHubPath(path string) []string {
 	return out
 }
 
-func (c *CLI) ListBranches(ctx context.Context, repoPath string, dirty bool) ([]model.BranchInfo, error) {
-	out, err := c.exec.Run(ctx, repoPath, "for-each-ref", "--format=%(refname:short)|%(upstream:short)|%(HEAD)", "refs/heads")
-	if err != nil {
-		return nil, err
-	}
-	if strings.TrimSpace(out) == "" {
-		return []model.BranchInfo{}, nil
-	}
-	lines := strings.Split(out, "\n")
-	branches := make([]model.BranchInfo, 0, len(lines))
-	for _, line := range lines {
-		if b, ok := c.parseBranchInfo(ctx, repoPath, line, dirty); ok {
-			branches = append(branches, b)
-		}
-	}
-	return branches, nil
-}
-
-func (c *CLI) parseBranchInfo(ctx context.Context, repoPath, line string, dirty bool) (model.BranchInfo, bool) {
-	parts := strings.Split(line, "|")
-	if len(parts) != 3 {
-		return model.BranchInfo{}, false
-	}
-	current := strings.TrimSpace(parts[2]) == "*"
-	b := model.BranchInfo{Name: parts[0], Upstream: parts[1], Current: current, Dirty: dirty, SyncSymbol: "—"}
-	if b.Upstream != "" {
-		if ahead, behind, err := c.aheadBehind(ctx, repoPath, b.Upstream); err == nil {
-			b.Ahead = ahead
-			b.Behind = behind
-			b.SyncSymbol = model.SyncSymbol(classifySync(ahead, behind), ahead, behind)
-		}
-	}
-	return b, true
-}
-
-func (c *CLI) CheckoutBranch(ctx context.Context, repoPath string, branchName string) error {
-	_, err := c.exec.Run(ctx, repoPath, "checkout", branchName)
-	return err
-}
-
 // Pull executes git pull for the current branch in the specified repository.
 func (c *CLI) Pull(ctx context.Context, repoPath string) error {
 	_, err := c.exec.Run(ctx, repoPath, "pull", "--quiet")
 	return err
-}
-
-// HasPendingChanges checks if a repository has pending changes that need attention.
-// It checks for:
-// - Local uncommitted changes (dirty working tree)
-// - Local commits not pushed to remote (ahead > 0)
-// This is a lightweight check that performs a quick git fetch.
-func (c *CLI) HasPendingChanges(ctx context.Context, repoPath string) bool {
-	// Check if working tree is dirty
-	if c.isDirty(ctx, repoPath) {
-		return true
-	}
-
-	branch := c.currentBranch(ctx, repoPath)
-	upstream := c.resolveUpstream(ctx, repoPath, branch)
-	if upstream == "" {
-		// No upstream configured, can't check for unpushed commits
-		return false
-	}
-
-	// Quick fetch to get remote info (with short timeout to be lightweight)
-	fetchCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	if _, err := c.exec.Run(fetchCtx, repoPath, "fetch", "origin", "--quiet"); err != nil {
-		// Fetch failed, can't determine ahead/behind
-		return false
-	}
-
-	// Check if local is ahead of remote
-	ahead, behind, err := c.aheadBehind(ctx, repoPath, upstream)
-	if err != nil {
-		return false
-	}
-
-	// Has pending if ahead (local has commits not pushed) or behind (needs pull)
-	return ahead > 0 || behind > 0
 }
 
 // HasRemoteUpdate checks if a repository has remote updates that need to be pulled.

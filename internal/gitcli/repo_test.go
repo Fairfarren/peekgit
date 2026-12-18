@@ -3,6 +3,8 @@ package gitcli
 import (
 	"context"
 	"errors"
+	"os/exec"
+	"slices"
 	"testing"
 
 	"github.com/Fairfarren/peekgit/internal/model"
@@ -43,9 +45,18 @@ func TestParseOwnerRepo(t *testing.T) {
 		ok    bool
 	}{
 		{"git@github.com:fair/peek.git", "fair", "peek", true},
+		{"git@GitHub.COM:fair/peek.git", "fair", "peek", true},
+		{"ssh://git@github.com/fair/peek.git", "fair", "peek", true},
+		{"ssh://github.com/fair/peek", "fair", "peek", true},
 		{"https://github.com/fair/peek.git", "fair", "peek", true},
-		{"https://github.com/fair/peek/", "fair", "peek", true},
+		{"https://user@github.com/fair/peek/", "fair", "peek", true},
+		{"http://github.com/fair/peek.git", "fair", "peek", true},
+		{"git://github.com/fair/peek.git", "fair", "peek", true},
+		{"ftp://github.com/fair/peek.git", "", "", false},
+		{"https://github.com/onlyowner", "", "", false},
+		{"git@github.com", "", "", false},
 		{"ssh://example.com/a/b", "", "", false},
+		{"git@gitlab.com:a/b.git", "", "", false},
 	}
 
 	for _, tc := range cases {
@@ -80,6 +91,18 @@ func TestRefreshRepoSynced(t *testing.T) {
 	}
 	if rs.Sync != model.SyncSynced {
 		t.Fatalf("sync %v", rs.Sync)
+	}
+	if rs.Dirty {
+		t.Fatal("clean repo should not be dirty")
+	}
+
+	fxDirty := fakeExec{out: map[string]string{
+		key("rev-parse", "--is-inside-work-tree"): "true",
+		key("status", "--porcelain"):              "M main.go\n",
+	}}
+	rsDirty := NewWithExecutor(fxDirty).RefreshRepo(context.Background(), "peek", "/tmp/peek")
+	if !rsDirty.Dirty {
+		t.Fatal("modified repo should be dirty")
 	}
 }
 
@@ -156,26 +179,6 @@ func TestRefreshRepoAheadBehindError(t *testing.T) {
 	}
 }
 
-func TestListBranches(t *testing.T) {
-	fx := fakeExec{out: map[string]string{
-		key("for-each-ref", "--format=%(refname:short)|%(upstream:short)|%(HEAD)", "refs/heads"): "main|origin/main|*\nfeat|origin/feat| ",
-		key("rev-list", "--left-right", "--count", "HEAD...origin/main"):                         "0 0",
-		key("rev-list", "--left-right", "--count", "HEAD...origin/feat"):                         "2 1",
-	}}
-
-	cli := NewWithExecutor(fx)
-	b, err := cli.ListBranches(context.Background(), "/tmp/x", false)
-	if err != nil {
-		t.Fatalf("list branches failed: %v", err)
-	}
-	if len(b) != 2 {
-		t.Fatalf("len %d", len(b))
-	}
-	if !b[0].Current {
-		t.Fatalf("first should be current")
-	}
-}
-
 func TestCurrentBranchDetachedFallback(t *testing.T) {
 	fx := fakeExec{out: map[string]string{
 		key("rev-parse", "--short", "HEAD"): "abc123",
@@ -243,111 +246,13 @@ func TestParseOwnerRepoFromRemote(t *testing.T) {
 	}
 }
 
-func TestListBranchesError(t *testing.T) {
-	fx := fakeExec{err: map[string]error{
-		key("for-each-ref", "--format=%(refname:short)|%(upstream:short)|%(HEAD)", "refs/heads"): errors.New("boom"),
-	}}
-	cli := NewWithExecutor(fx)
-	_, err := cli.ListBranches(context.Background(), "/tmp/x", false)
-	if err == nil {
-		t.Fatalf("expected error")
-	}
-}
-
-func TestCheckoutBranchAndPull(t *testing.T) {
+func TestPull(t *testing.T) {
 	fx := fakeExec{out: map[string]string{
-		key("checkout", "feat"): "",
-		key("pull", "--quiet"):  "",
+		key("pull", "--quiet"): "",
 	}}
 	cli := NewWithExecutor(fx)
-	if err := cli.CheckoutBranch(context.Background(), "/tmp/x", "feat"); err != nil {
-		t.Fatalf("checkout failed: %v", err)
-	}
 	if err := cli.Pull(context.Background(), "/tmp/x"); err != nil {
 		t.Fatalf("pull failed: %v", err)
-	}
-}
-
-func TestHasPendingChanges(t *testing.T) {
-	// Case 1: dirty
-	fx1 := fakeExec{out: map[string]string{
-		key("status", "--porcelain"): "M file.go\n",
-	}}
-	cli1 := NewWithExecutor(fx1)
-	if !cli1.HasPendingChanges(context.Background(), "/tmp/x") {
-		t.Fatalf("expected dirty to have pending changes")
-	}
-
-	// Case 2: clean but ahead
-	fx2 := fakeExec{out: map[string]string{
-		key("status", "--porcelain"):                                            "",
-		key("symbolic-ref", "--short", "HEAD"):                                  "main",
-		key("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"): "origin/main",
-		key("fetch", "origin", "--quiet"):                                       "",
-		key("rev-list", "--left-right", "--count", "HEAD...origin/main"):        "1 0",
-	}}
-	cli2 := NewWithExecutor(fx2)
-	if !cli2.HasPendingChanges(context.Background(), "/tmp/x") {
-		t.Fatalf("expected ahead to have pending changes")
-	}
-
-	// Case 3: clean but behind
-	fxBehind := fakeExec{out: map[string]string{
-		key("status", "--porcelain"):                                            "",
-		key("symbolic-ref", "--short", "HEAD"):                                  "main",
-		key("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"): "origin/main",
-		key("fetch", "origin", "--quiet"):                                       "",
-		key("rev-list", "--left-right", "--count", "HEAD...origin/main"):        "0 1",
-	}}
-	cliBehind := NewWithExecutor(fxBehind)
-	if !cliBehind.HasPendingChanges(context.Background(), "/tmp/x") {
-		t.Fatalf("expected behind to have pending changes")
-	}
-
-	// Case 4: clean and synced
-	fx3 := fakeExec{out: map[string]string{
-		key("status", "--porcelain"):                                            "",
-		key("symbolic-ref", "--short", "HEAD"):                                  "main",
-		key("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"): "origin/main",
-		key("fetch", "origin", "--quiet"):                                       "",
-		key("rev-list", "--left-right", "--count", "HEAD...origin/main"):        "0 0",
-	}}
-	cli3 := NewWithExecutor(fx3)
-	if cli3.HasPendingChanges(context.Background(), "/tmp/x") {
-		t.Fatalf("expected synced to have no pending changes")
-	}
-
-	// Case 5: fetch error
-	fxFetchErr := fakeExec{
-		out: map[string]string{
-			key("status", "--porcelain"):                                            "",
-			key("symbolic-ref", "--short", "HEAD"):                                  "main",
-			key("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"): "origin/main",
-		},
-		err: map[string]error{
-			key("fetch", "origin", "--quiet"): errors.New("network error"),
-		},
-	}
-	cliFetchErr := NewWithExecutor(fxFetchErr)
-	if cliFetchErr.HasPendingChanges(context.Background(), "/tmp/x") {
-		t.Fatalf("expected fetch error to return false")
-	}
-
-	// Case 6: aheadBehind error
-	fxAheadBehindErr := fakeExec{
-		out: map[string]string{
-			key("status", "--porcelain"):                                            "",
-			key("symbolic-ref", "--short", "HEAD"):                                  "main",
-			key("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"): "origin/main",
-			key("fetch", "origin", "--quiet"):                                       "",
-		},
-		err: map[string]error{
-			key("rev-list", "--left-right", "--count", "HEAD...origin/main"): errors.New("rev-list error"),
-		},
-	}
-	cliAheadBehindErr := NewWithExecutor(fxAheadBehindErr)
-	if cliAheadBehindErr.HasPendingChanges(context.Background(), "/tmp/x") {
-		t.Fatalf("expected aheadBehind error to return false")
 	}
 }
 
@@ -385,8 +290,8 @@ func TestNewCLI(t *testing.T) {
 }
 
 func TestOSExecutor(t *testing.T) {
-	exec := osExecutor{}
-	out, err := exec.Run(context.Background(), "", "version")
+	ex := osExecutor{}
+	out, err := ex.Run(context.Background(), "", "version")
 	if err != nil {
 		t.Fatalf("git version failed: %v", err)
 	}
@@ -397,15 +302,30 @@ func TestOSExecutor(t *testing.T) {
 	// Case: cancelled context produces err with empty stderr
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err = exec.Run(ctx, "", "version")
+	_, err = ex.Run(ctx, "", "version")
 	if err == nil {
 		t.Fatal("expected error for canceled context, got nil")
 	}
 
 	// Case: git error producing stderr
-	_, err = exec.Run(context.Background(), "", "invalid-git-subcommand-12345")
+	_, err = ex.Run(context.Background(), "", "invalid-git-subcommand-12345")
 	if err == nil {
 		t.Fatal("expected error for invalid command, got nil")
+	}
+
+	// Case: GIT_TERMINAL_PROMPT=0 is injected
+	origRun := runGitCommand
+	t.Cleanup(func() { runGitCommand = origRun })
+	var capturedEnv []string
+	runGitCommand = func(cmd *exec.Cmd) error {
+		capturedEnv = append([]string(nil), cmd.Env...)
+		return nil
+	}
+	if _, err := ex.Run(context.Background(), "", "status"); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !slices.Contains(capturedEnv, "GIT_TERMINAL_PROMPT=0") {
+		t.Fatalf("缺少非交互环境变量 GIT_TERMINAL_PROMPT=0")
 	}
 }
 
@@ -533,59 +453,6 @@ func TestSplitGitHubPath(t *testing.T) {
 	res := splitGitHubPath("/owner/repo/.")
 	if len(res) != 2 || res[0] != "owner" || res[1] != "repo" {
 		t.Fatalf("unexpected res: %v", res)
-	}
-}
-
-func TestListBranchesEdgeCases(t *testing.T) {
-	// Error branch
-	cliErr := NewWithExecutor(fakeExec{
-		err: map[string]error{
-			key("for-each-ref", "--format=%(refname:short)|%(upstream:short)|%(HEAD)", "refs/heads"): errors.New("ref err"),
-		},
-	})
-	_, err := cliErr.ListBranches(context.Background(), "/tmp/x", false)
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-
-	// Empty output
-	cliEmpty := NewWithExecutor(fakeExec{
-		out: map[string]string{
-			key("for-each-ref", "--format=%(refname:short)|%(upstream:short)|%(HEAD)", "refs/heads"): "   \n  ",
-		},
-	})
-	branches, err := cliEmpty.ListBranches(context.Background(), "/tmp/x", false)
-	if err != nil || len(branches) != 0 {
-		t.Fatalf("expected empty branches, got %v, %v", branches, err)
-	}
-
-	// Invalid line format in parseBranchInfo
-	cliInvalidLine := NewWithExecutor(fakeExec{
-		out: map[string]string{
-			key("for-each-ref", "--format=%(refname:short)|%(upstream:short)|%(HEAD)", "refs/heads"): "invalid_line_without_pipes\nmain|origin/main|*",
-			key("rev-list", "--left-right", "--count", "HEAD...origin/main"):                         "0 0",
-		},
-	})
-	branches, err = cliInvalidLine.ListBranches(context.Background(), "/tmp/x", false)
-	if err != nil || len(branches) != 1 {
-		t.Fatalf("expected 1 branch after skipping invalid line, got %d", len(branches))
-	}
-}
-
-func TestHasPendingChangesEdgeCases(t *testing.T) {
-	// Case: no upstream configured
-	cli1 := NewWithExecutor(fakeExec{
-		out: map[string]string{
-			key("symbolic-ref", "--short", "HEAD"): "main",
-			key("status", "--porcelain"):           "",
-		},
-		err: map[string]error{
-			key("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"): errors.New("no upstream"),
-			key("show-ref", "--verify", "refs/remotes/origin/main"):                 errors.New("no remote"),
-		},
-	})
-	if cli1.HasPendingChanges(context.Background(), "/tmp/x") {
-		t.Fatal("expected false when no upstream")
 	}
 }
 

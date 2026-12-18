@@ -136,11 +136,6 @@ func TestAppViewsAllScreens(t *testing.T) {
 	if v := a.View(); v == "" {
 		t.Fatal("empty view for screenDiff split focusRight")
 	}
-	a.searchMode = true
-	a.searchInput = "query"
-	if v := a.View(); v == "" {
-		t.Fatal("empty view for screenDiff searchMode")
-	}
 }
 
 func TestAppKeyHandlingWorkspacesScreen(t *testing.T) {
@@ -419,14 +414,6 @@ func TestAppKeyHandlingDiffScreen(t *testing.T) {
 	a.Update(tea.KeyMsg{Type: tea.KeyCtrlD})
 	a.Update(tea.KeyMsg{Type: tea.KeyCtrlU})
 
-	// search keys
-	a.searchMode = true
-	a.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
-	a.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if a.searchMode {
-		t.Fatal("expected searchMode false after enter")
-	}
-
 	// exit diff
 	a.diffSourceScreen = screenDetail
 	a.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'q'}})
@@ -456,11 +443,13 @@ func TestAppMessageHandling(t *testing.T) {
 	a.Update(configWatchTickMsg(time.Now()))
 
 	// 3. handleDiffLoaded
-	a.Update(diffLoadedMsg{err: errors.New("diff err")})
+	a.screen = screenDiff
+	a.Update(diffLoadedMsg{seq: a.diffSeq, err: errors.New("diff err")})
 	if a.errText != "diff err" {
 		t.Fatalf("unexpected diff errText: %v", a.errText)
 	}
 	a.Update(diffLoadedMsg{
+		seq:     a.diffSeq,
 		content: "raw diff",
 		files:   []FileDiff{{Path: "f1.go", Content: "diff content"}},
 	})
@@ -475,8 +464,8 @@ func TestAppMessageHandling(t *testing.T) {
 		t.Fatalf("expected pull error recorded")
 	}
 	a.Update(pullDoneMsg{repoPath: "/tmp/repo-a"})
-	if a.repoRefreshing["/tmp/repo-a"] {
-		t.Fatal("expected repoRefreshing cleared")
+	if !a.repoRefreshing["/tmp/repo-a"] {
+		t.Fatal("expected single repo refresh triggered after pull")
 	}
 
 	// 5. handlePullAllDone
@@ -583,7 +572,7 @@ func TestAppCommandsExecution(t *testing.T) {
 	}
 
 	// loadRemoteCmd
-	cmd = a.loadRemoteCmd(model.RepoStatus{Path: "/tmp/nonexistent"})
+	cmd = a.loadRemoteCmd(model.RepoStatus{Path: "/tmp/nonexistent"}, false)
 	if cmd != nil {
 		msg := cmd()
 		if _, ok := msg.(remoteLoadedMsg); !ok {
@@ -592,7 +581,7 @@ func TestAppCommandsExecution(t *testing.T) {
 	}
 
 	// loadPRDiffCmd
-	cmd = a.loadPRDiffCmd(model.RepoStatus{Path: "/tmp/nonexistent"}, 1)
+	cmd = a.loadPRDiffCmd(model.RepoStatus{Path: "/tmp/nonexistent"}, 1, 1)
 	if cmd != nil {
 		msg := cmd()
 		if _, ok := msg.(diffLoadedMsg); !ok {
@@ -601,7 +590,7 @@ func TestAppCommandsExecution(t *testing.T) {
 	}
 
 	// loadAccountPRDiffCmd
-	cmd = a.loadAccountPRDiffCmd("owner/repo", 1)
+	cmd = a.loadAccountPRDiffCmd("owner/repo", 1, 1)
 	if cmd != nil {
 		msg := cmd()
 		if _, ok := msg.(diffLoadedMsg); !ok {
@@ -610,7 +599,7 @@ func TestAppCommandsExecution(t *testing.T) {
 	}
 
 	// fetchDiffOrFiles
-	_ = a.fetchDiffOrFiles(context.Background(), "owner", "repo", 1)
+	_ = a.fetchDiffOrFiles(context.Background(), "owner", "repo", 1, 1)
 
 	// openCurrentURLCmd
 	a.detailTab = tabPR
@@ -664,7 +653,7 @@ func TestAppCommandsExecution(t *testing.T) {
 	// pullCurrentCmd
 	a.repos = []model.RepoStatus{{Path: "/tmp/repo-a"}}
 	a.selectedIndex = 0
-	cmd = a.pullCurrentCmd()
+	cmd = a.pullCurrentCmd("/tmp/repo-a")
 	if cmd != nil {
 		msg := cmd()
 		if result, ok := msg.(pullDoneMsg); !ok || result.repoPath != "/tmp/repo-a" || result.err != nil {
@@ -673,7 +662,7 @@ func TestAppCommandsExecution(t *testing.T) {
 	}
 
 	// pullAllCmd
-	cmd = a.pullAllCmd()
+	cmd = a.pullAllCmd([]string{"/tmp/repo-a"})
 	if cmd != nil {
 		msg := cmd()
 		if result, ok := msg.(pullAllDoneMsg); !ok || result.completed != 1 || result.failed != 0 || result.lastErr != nil {
@@ -763,23 +752,23 @@ func TestAppHelpers(t *testing.T) {
 		t.Fatalf("expected ellipsis: %q", tr)
 	}
 
-	// maxIssueNumberWidthDetail & maxPRNumberWidthDetail
+	// maxIDWidth
 	a := newTestApp()
 	a.issues = []model.IssueItem{{Number: 12345}, {Number: 9}}
-	if w := maxIssueNumberWidthDetail(a.issues); w != 6 {
+	if w := maxIDWidth(a.issues, func(it model.IssueItem) int { return it.Number }); w != 6 {
 		t.Fatalf("expected 6 (#12345), got %d", w)
 	}
 	a.prList = []model.PullRequestItem{{Number: 123}, {Number: 4567}}
-	if w := maxPRNumberWidthDetail(a.prList); w != 5 {
+	if w := maxIDWidth(a.prList, func(it model.PullRequestItem) int { return it.Number }); w != 5 {
 		t.Fatalf("expected 5 (#4567), got %d", w)
 	}
 
 	// prStartLabelSummary
-	if s := prStartLabelSummary("OPEN", "SUCCESS"); !strings.Contains(s, "CI:SUCCESS") {
-		t.Fatalf("expected CI:SUCCESS, got %s", s)
+	if s := prStartLabelSummary("OPEN", "SUCCESS"); s != "OPEN · ✓" {
+		t.Fatalf("expected OPEN · ✓, got %s", s)
 	}
-	if s := prStartLabelSummary("", ""); !strings.Contains(s, "UNKNOWN") {
-		t.Fatalf("expected UNKNOWN, got %s", s)
+	if s := prStartLabelSummary("", ""); s != "OPEN · -" {
+		t.Fatalf("expected OPEN · -, got %s", s)
 	}
 
 	// issueTableColumnWidths
@@ -789,21 +778,15 @@ func TestAppHelpers(t *testing.T) {
 	}
 
 	// composeWithFooter
-	if s := composeWithFooter(0, []string{"body"}, "footer"); s != "" {
+	if s := composeWithFooter(80, 0, []string{"body"}, "footer"); s != "" {
 		t.Fatalf("expected empty for height 0, got %q", s)
 	}
-	if s := composeWithFooter(1, []string{"body"}, "footer"); s == "" {
+	if s := composeWithFooter(0, 1, []string{"body"}, "footer"); s == "" {
 		t.Fatal("expected footer for height 1")
 	}
-	if s := composeWithFooter(5, []string{"line1", "line2", "line3", "line4", "line5"}, "footer"); s == "" {
+	if s := composeWithFooter(80, 5, []string{"line1", "line2", "line3", "line4", "line5"}, "footer"); s == "" {
 		t.Fatal("expected composed text")
 	}
-
-	// setSearch & jumpMatch
-	a.setSearch("test")
-	a.jumpMatch(1)
-	a.jumpMatch(-1)
-	a.setSearch("")
 }
 
 func TestBrowserOpenCmdForOS(t *testing.T) {
@@ -928,7 +911,8 @@ func TestHandleRemoteLoadedMismatchedRepo(t *testing.T) {
 func TestHandleDiffLoadedWithoutFiles(t *testing.T) {
 	a := newTestApp()
 	rawDiff := "diff --git a/foo.txt b/foo.txt\n--- a/foo.txt\n+++ b/foo.txt\n@@ -1 +1 @@\n-old\n+new\n"
-	cmd := a.handleDiffLoaded(diffLoadedMsg{content: rawDiff})
+	a.screen = screenDiff
+	cmd := a.handleDiffLoaded(diffLoadedMsg{seq: a.diffSeq, content: rawDiff})
 	if cmd != nil {
 		t.Fatalf("expected nil cmd, got %v", cmd)
 	}
@@ -1003,16 +987,6 @@ func TestUpdateWorkspacesKeyHandling(t *testing.T) {
 	m, cmd := a.updateWorkspaces(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'z'}})
 	if m != a || cmd != nil {
 		t.Fatalf("expected unchanged app for unhandled key in updateWorkspaces")
-	}
-}
-
-func TestUpdateSearchInputEsc(t *testing.T) {
-	a := newTestApp()
-	a.searchMode = true
-	a.searchInput = "search text"
-	a.updateSearchInput(tea.KeyMsg{Type: tea.KeyEsc})
-	if a.searchMode || a.searchInput != "" {
-		t.Fatalf("expected searchMode=false and empty searchInput, got %v, %q", a.searchMode, a.searchInput)
 	}
 }
 
@@ -1263,9 +1237,8 @@ func TestOpenWorkspaceTabCurrentURLEmpty(t *testing.T) {
 	a.startPRs = nil
 	a.startIssues = nil
 	cmd := a.openWorkspaceTabCurrentURLCmd()
-	msg := cmd()
-	if msg != nil {
-		t.Fatalf("expected nil msg from openWorkspaceTabCurrentURLCmd when url is empty, got %v", msg)
+	if cmd != nil {
+		t.Fatalf("空链接不应生成命令")
 	}
 	if len(*targets) != 0 {
 		t.Fatalf("空账号链接仍请求打开: %q", *targets)
@@ -1285,7 +1258,7 @@ func TestBuildHomeHeaderLinesAuth(t *testing.T) {
 
 func TestBuildDetailHeaderLinesLoadingAndErr(t *testing.T) {
 	a := newTestApp()
-	a.loading = true
+	a.detailLoading = true
 	a.errText = "custom error text"
 	lines := a.buildDetailHeaderLines(a.repos[0])
 	joined := strings.Join(lines, "\n")
@@ -1293,6 +1266,7 @@ func TestBuildDetailHeaderLinesLoadingAndErr(t *testing.T) {
 		t.Fatalf("expected loading and errText in detail header, got: %s", joined)
 	}
 
+	a.detailLoading = false
 	a.issues = nil
 	linesIS := a.buildDetailIssueListLines(10)
 	if len(linesIS) == 0 || linesIS[0] != "暂无 Issues" {
@@ -1310,7 +1284,7 @@ func TestDiffPanelDimensionsAndRightPanelEllipsis(t *testing.T) {
 	}
 
 	panel := a.renderDiffRightPanel(50, 10, "some/super/long/directory/path/that/definitely/exceeds/the/panel/width/file.txt")
-	if !strings.Contains(panel, "...") {
+	if !strings.Contains(panel, "…") {
 		t.Fatalf("expected truncated title with ellipsis, got: %s", panel)
 	}
 }
@@ -1331,7 +1305,7 @@ func TestIssueTableColumnWidthsDeficit(t *testing.T) {
 	}
 
 	tw2, lw2, uw2 := issueTableColumnWidths(45, 5)
-	if tw2 < 10 || lw2 < 8 || uw2 < 16 {
+	if tw2 < 10 || lw2 < 10 || uw2 < 10 {
 		t.Fatalf("unexpected widths: %d, %d, %d", tw2, lw2, uw2)
 	}
 
@@ -1439,12 +1413,12 @@ func TestFetchDiffOrFilesViaServer(t *testing.T) {
 
 	ctx := context.Background()
 
-	msg1 := a.fetchDiffOrFiles(ctx, "owner", "repo", 1).(diffLoadedMsg)
+	msg1 := a.fetchDiffOrFiles(ctx, "owner", "repo", 1, 1).(diffLoadedMsg)
 	if msg1.err != nil || !strings.Contains(msg1.content, "diff --git") {
 		t.Fatalf("expected diff content, got %v", msg1)
 	}
 
-	msg2 := a.fetchDiffOrFiles(ctx, "owner", "repo", 2).(diffLoadedMsg)
+	msg2 := a.fetchDiffOrFiles(ctx, "owner", "repo", 2, 1).(diffLoadedMsg)
 	if msg2.err != nil || len(msg2.files) != 3 {
 		t.Fatalf("expected 3 files, got %v", msg2)
 	}
@@ -1452,12 +1426,12 @@ func TestFetchDiffOrFilesViaServer(t *testing.T) {
 		t.Fatalf("expected IsNew and IsDelete flags set correctly")
 	}
 
-	msg3 := a.fetchDiffOrFiles(ctx, "owner", "repo", 3).(diffLoadedMsg)
+	msg3 := a.fetchDiffOrFiles(ctx, "owner", "repo", 3, 1).(diffLoadedMsg)
 	if msg3.err == nil {
 		t.Fatalf("expected error when listing PR files fails")
 	}
 
-	msg4 := a.fetchDiffOrFiles(ctx, "owner", "repo", 4).(diffLoadedMsg)
+	msg4 := a.fetchDiffOrFiles(ctx, "owner", "repo", 4, 1).(diffLoadedMsg)
 	if msg4.err == nil {
 		t.Fatalf("expected error for general failure")
 	}
@@ -1486,7 +1460,7 @@ func TestLoadRemoteCmdViaServer(t *testing.T) {
 	a.gh = ghprovider.NewWithClient(ghc)
 
 	tmpEmpty := t.TempDir()
-	cmd1 := a.loadRemoteCmd(model.RepoStatus{Path: tmpEmpty})
+	cmd1 := a.loadRemoteCmd(model.RepoStatus{Path: tmpEmpty}, false)
 	msg1 := cmd1().(remoteLoadedMsg)
 	if msg1.remoteErr != "no-remote" {
 		t.Fatalf("expected no-remote, got %s", msg1.remoteErr)
@@ -1495,7 +1469,7 @@ func TestLoadRemoteCmdViaServer(t *testing.T) {
 	tmpGit := t.TempDir()
 	a.git = gitcli.NewWithExecutor(mockGitExecForTest{fn: func(...string) (string, error) { return "https://github.com/myowner/myrepo.git", nil }})
 
-	cmd2 := a.loadRemoteCmd(model.RepoStatus{Path: tmpGit})
+	cmd2 := a.loadRemoteCmd(model.RepoStatus{Path: tmpGit}, false)
 	msg2 := cmd2().(remoteLoadedMsg)
 	if msg2.remoteErr != "" || len(msg2.prs) != 1 || len(msg2.issues) != 1 {
 		t.Fatalf("expected loaded PRs and issues, got %v", msg2)
@@ -1507,14 +1481,14 @@ func TestLoadRemoteCmdViaServer(t *testing.T) {
 	tmpErr := t.TempDir()
 	a.git = gitcli.NewWithExecutor(mockGitExecForTest{fn: func(...string) (string, error) { return "https://github.com/erruser/errrepo.git", nil }})
 
-	cmd3 := a.loadRemoteCmd(model.RepoStatus{Path: tmpErr})
+	cmd3 := a.loadRemoteCmd(model.RepoStatus{Path: tmpErr}, false)
 	msg3 := cmd3().(remoteLoadedMsg)
 	if msg3.remoteErr != "fetch" {
 		t.Fatalf("expected fetch error, got %s", msg3.remoteErr)
 	}
 
 	a.gh = ghprovider.NewWithClient(nil)
-	cmd4 := a.loadRemoteCmd(model.RepoStatus{Path: tmpGit})
+	cmd4 := a.loadRemoteCmd(model.RepoStatus{Path: tmpGit}, false)
 	msg4 := cmd4().(remoteLoadedMsg)
 	if msg4.remoteErr != "unauth" {
 		t.Fatalf("expected unauth, got %s", msg4.remoteErr)
@@ -1649,30 +1623,10 @@ func TestRecomputeGridBranches(t *testing.T) {
 	}
 }
 
-func TestSetSearchDiffTreeFiles(t *testing.T) {
-	a := newTestApp()
-	a.diffContent = ""
-	a.diffTree = &DiffTree{
-		Files: []FileDiff{
-			{Path: "f1.go", Content: "package main\n\nfunc SearchKeyword() {}"},
-		},
-	}
-	a.setSearch("SearchKeyword")
-	if len(a.matches) != 1 {
-		t.Fatalf("expected 1 match in diffTree files, got %d", len(a.matches))
-	}
-
-	a.matches = nil
-	a.jumpMatch(1)
-	if a.matchIdx != -1 && len(a.matches) != 0 {
-		t.Fatalf("unexpected jump on empty matches")
-	}
-}
-
 func TestPullCurrentCmdNoRepo(t *testing.T) {
 	a := newTestApp()
 	a.repos = nil
-	cmd := a.pullCurrentCmd()
+	cmd := a.pullCurrentCmd("")
 	msg := cmd().(pullDoneMsg)
 	if msg.err == nil || !strings.Contains(msg.err.Error(), "no repo selected") {
 		t.Fatalf("expected 'no repo selected' error, got %v", msg.err)
@@ -1682,11 +1636,7 @@ func TestPullCurrentCmdNoRepo(t *testing.T) {
 func TestPullAllCmdFailures(t *testing.T) {
 	a := newTestApp()
 	a.git = gitcli.NewWithExecutor(mockGitExecForTest{fn: func(...string) (string, error) { return "", errors.New("拉取失败") }})
-	a.repos = []model.RepoStatus{
-		{Path: "/nonexistent/repo1"},
-		{Path: "/nonexistent/repo2"},
-	}
-	cmd := a.pullAllCmd()
+	cmd := a.pullAllCmd([]string{"/nonexistent/repo1", "/nonexistent/repo2"})
 	msg := cmd().(pullAllDoneMsg)
 	if msg.failed != 2 || msg.lastErr == nil {
 		t.Fatalf("expected 2 failed pulls, got failed=%d, err=%v", msg.failed, msg.lastErr)
@@ -1841,13 +1791,13 @@ func TestRemainingEdgeCases(t *testing.T) {
 	// 9. loadPRDiffCmd with valid remote repo
 	tmpGit := t.TempDir()
 	a.git = gitcli.NewWithExecutor(mockGitExecForTest{fn: func(...string) (string, error) { return "https://github.com/owner/repo.git", nil }})
-	cmdPRDiff := a.loadPRDiffCmd(model.RepoStatus{Path: tmpGit}, 1)
+	cmdPRDiff := a.loadPRDiffCmd(model.RepoStatus{Path: tmpGit}, 1, 1)
 	if cmdPRDiff != nil {
 		_ = cmdPRDiff()
 	}
 
 	// 10. loadAccountPRDiffCmd with invalid repoFull (no slash)
-	cmdAccDiff := a.loadAccountPRDiffCmd("invalid-repo-format", 1)
+	cmdAccDiff := a.loadAccountPRDiffCmd("invalid-repo-format", 1, 1)
 	if cmdAccDiff != nil {
 		msg := cmdAccDiff().(diffLoadedMsg)
 		if msg.err == nil || !strings.Contains(msg.err.Error(), "invalid repo name") {
@@ -1860,8 +1810,8 @@ func TestRemainingEdgeCases(t *testing.T) {
 	a.prList = nil
 	a.issues = nil
 	cmdURL := a.openCurrentURLCmd()
-	if msg := cmdURL(); msg != nil {
-		t.Fatalf("expected nil msg from openCurrentURLCmd, got %v", msg)
+	if cmdURL != nil {
+		t.Fatalf("空链接不应生成命令")
 	}
 	if len(*targets) != 0 {
 		t.Fatalf("空仓库链接仍请求打开: %q", *targets)
@@ -1885,13 +1835,12 @@ func TestRemainingEdgeCases(t *testing.T) {
 	}
 
 	// 13. pullAllCmd success (completed++)
-	a.repos = []model.RepoStatus{{Path: "/p1"}}
 	a.git = gitcli.NewWithExecutor(mockGitExecForTest{
 		fn: func(args ...string) (string, error) {
 			return "", nil
 		},
 	})
-	cmdPullAll := a.pullAllCmd()
+	cmdPullAll := a.pullAllCmd([]string{"/p1"})
 	msgPullAll := cmdPullAll().(pullAllDoneMsg)
 	if msgPullAll.completed != 1 || msgPullAll.failed != 0 {
 		t.Fatalf("expected completed=1, got %v", msgPullAll)

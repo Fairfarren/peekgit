@@ -8,6 +8,8 @@ import (
 )
 
 func TestParseDefaults(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("HOME", t.TempDir())
 	cfg, err := Parse([]string{})
 	if err != nil {
 		t.Fatalf("parse failed: %v", err)
@@ -21,6 +23,8 @@ func TestParseDefaults(t *testing.T) {
 }
 
 func TestParseNormalizeInvalidValues(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("HOME", t.TempDir())
 	cfg, err := Parse([]string{"-interval", "60", "-concurrency", "5", "-no-github"})
 	if err != nil {
 		t.Fatalf("Parse error: %v", err)
@@ -38,6 +42,8 @@ func TestParseNormalizeInvalidValues(t *testing.T) {
 }
 
 func TestParseFlags(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("HOME", t.TempDir())
 	cfg, err := Parse([]string{"--no-github"})
 	if err != nil {
 		t.Fatalf("parse failed: %v", err)
@@ -130,6 +136,7 @@ func TestParseWorkspaceFlagIgnoresBrokenGlobalConfig(t *testing.T) {
 	})
 
 	home := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	configDir := filepath.Join(home, ".config", "peekgit")
@@ -156,6 +163,7 @@ func TestParseWorkspaceFlagIgnoresBrokenGlobalConfig(t *testing.T) {
 
 func TestLoadGlobalConfigExpandHomePath(t *testing.T) {
 	home := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 
@@ -259,6 +267,7 @@ func TestValidateLimits(t *testing.T) {
 
 func TestLoadGlobalConfigErrors(t *testing.T) {
 	home := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 
@@ -320,6 +329,7 @@ func TestParseInvalidFlag(t *testing.T) {
 
 func TestParseLoadGlobalConfigError(t *testing.T) {
 	home := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 
@@ -330,5 +340,47 @@ func TestParseLoadGlobalConfigError(t *testing.T) {
 	_, err := Parse([]string{})
 	if err == nil {
 		t.Fatalf("expected error when global config is broken, got nil")
+	}
+}
+
+func TestResolveAndLoadCustomOrXDGConfig(t *testing.T) {
+	// 1. XDG_CONFIG_HOME 优先级高于 ~/.config
+	xdgDir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdgDir)
+	xdgCfgDir := filepath.Join(xdgDir, "peekgit")
+	if err := os.MkdirAll(xdgCfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	xdgFile := filepath.Join(xdgCfgDir, "config.json")
+	if err := os.WriteFile(xdgFile, []byte(`{"workspaces":{"xdg":["/tmp/x"]}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfgXDG, err := Parse([]string{})
+	if err != nil || cfgXDG.ConfigPath != xdgFile || len(cfgXDG.Global.Workspaces["xdg"]) != 1 {
+		t.Fatalf("XDG 配置解析异常: cfg=%+v err=%v", cfgXDG, err)
+	}
+
+	// 2. --config 优先级最高，且能处理 workspaces 为 null 与 HOME 为空的情况
+	customFile := filepath.Join(t.TempDir(), "custom.json")
+	if err := os.WriteFile(customFile, []byte(`{}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", "")
+	t.Setenv("USERPROFILE", "")
+	cfgCustom, err := Parse([]string{"--config", customFile})
+	if err != nil || cfgCustom.ConfigPath != customFile || cfgCustom.Global.Workspaces == nil {
+		t.Fatalf("自定义配置解析异常: cfg=%+v err=%v", cfgCustom, err)
+	}
+
+	// 3. 默认路径且 HOME / XDG_CONFIG_HOME 均为空时 Parse 返回错误
+	t.Setenv("XDG_CONFIG_HOME", "")
+	if _, err := Parse([]string{}); err == nil {
+		t.Fatal("缺少 HOME 和 XDG_CONFIG_HOME 时 Parse 应返回错误")
+	}
+
+	// 4. 拒绝多余的位置参数
+	if _, err := Parse([]string{"unexpected-arg"}); err == nil {
+		t.Fatal("位置参数应返回错误")
 	}
 }
