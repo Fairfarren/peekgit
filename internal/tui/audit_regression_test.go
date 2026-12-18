@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/Fairfarren/peekgit/internal/gitcli"
 	"github.com/Fairfarren/peekgit/internal/model"
 	ghprovider "github.com/Fairfarren/peekgit/internal/provider/github"
+	"github.com/Fairfarren/peekgit/internal/workspace"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	gh "github.com/google/go-github/v57/github"
@@ -804,5 +806,47 @@ func Test_第三批_页签进度条Draft前缀与键盘鼠标交互(t *testing.T
 	}
 	if a.handleMouseMsg(tea.MouseMsg{Button: tea.MouseButtonLeft}) {
 		t.Fatal("左键点击事件在当前实现应返回 false")
+	}
+}
+
+func Test_审查修复_后台扫描与配置热更新无数据竞争(t *testing.T) {
+	origScan := scanWorkspaceReposFn
+	t.Cleanup(func() { scanWorkspaceReposFn = origScan })
+
+	var hits atomic.Int32
+	scanWorkspaceReposFn = func(cfg config.Config, _ []string) ([]workspace.RepoDir, error) {
+		hits.Add(1)
+		_ = len(cfg.Global.Workspaces)
+		return nil, nil
+	}
+
+	a := newTestApp()
+	cmdRefresh := a.refreshAllCmd()
+	cmdCheck := a.workspaceCheckOneCmd("ws1", []string{"/tmp/repo-a"})
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		_ = cmdRefresh()
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		_ = cmdCheck()
+	}()
+
+	close(start)
+	for i := 0; i < 10; i++ {
+		a.applyGlobalConfig(config.GlobalConfig{
+			Workspaces: config.WorkspaceMap{"ws2": {"/tmp/repo-b"}},
+		})
+	}
+	wg.Wait()
+
+	if hits.Load() != 2 {
+		t.Fatalf("应完成 2 次并发工作区扫描，实际 = %d", hits.Load())
 	}
 }

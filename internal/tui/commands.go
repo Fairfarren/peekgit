@@ -108,10 +108,11 @@ func (a *App) refreshAllCmd() tea.Cmd {
 		a.selectedIndex = 0
 	}
 	a.reposWorkspace = wsName
+	cfg := a.cfg
 	paths := append([]string(nil), a.cfg.Global.Workspaces[wsName]...)
 
 	return func() tea.Msg {
-		repos, err := a.scanWorkspaceRepos(paths)
+		repos, err := a.scanWorkspaceRepos(cfg, paths)
 		if err != nil {
 			return refreshDoneMsg{seq: seq, err: err}
 		}
@@ -119,8 +120,8 @@ func (a *App) refreshAllCmd() tea.Cmd {
 	}
 }
 
-func (a *App) scanWorkspaceRepos(paths []string) ([]workspace.RepoDir, error) {
-	return scanWorkspaceReposFn(a.cfg, paths)
+func (a *App) scanWorkspaceRepos(cfg config.Config, paths []string) ([]workspace.RepoDir, error) {
+	return scanWorkspaceReposFn(cfg, paths)
 }
 
 func (a *App) refreshRepoCmd(seq int, name string, path string) tea.Cmd {
@@ -312,11 +313,12 @@ func (a *App) workspaceCheckCmd() tea.Cmd {
 }
 
 func (a *App) workspaceCheckOneCmd(wsName string, paths []string) tea.Cmd {
+	cfg := a.cfg
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 
-		repos, err := a.scanWorkspaceRepos(paths)
+		repos, err := a.scanWorkspaceRepos(cfg, paths)
 		if err != nil || len(repos) == 0 {
 			return workspaceCheckDoneMsg{workspace: wsName, hasUpdate: false}
 		}
