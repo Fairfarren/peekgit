@@ -88,6 +88,8 @@ func (a *App) handleRemoteLoaded(m remoteLoadedMsg) tea.Cmd {
 	a.detailLoading = false
 	a.prList = m.prs
 	a.issues = m.issues
+	a.detailPRIdx = clamp(a.detailPRIdx, 0, max(0, len(a.prList)-1))
+	a.detailISIdx = clamp(a.detailISIdx, 0, max(0, len(a.issues)-1))
 	a.remoteErr = m.remoteErr
 	a.updateRepoOpenCounts(m.repoPath, m.prOpen, m.issueOpen)
 	return nil

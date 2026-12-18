@@ -850,3 +850,72 @@ func Test_审查修复_后台扫描与配置热更新无数据竞争(t *testing.
 		t.Fatalf("应完成 2 次并发工作区扫描，实际 = %d", hits.Load())
 	}
 }
+
+func Test_审查修复_详情刷新缩减列表钳制索引防越界(t *testing.T) {
+	origOpen := openBrowser
+	t.Cleanup(func() { openBrowser = origOpen })
+	var opened []string
+	openBrowser = func(u string) error {
+		opened = append(opened, u)
+		return nil
+	}
+
+	a := newTestApp()
+	a.screen = screenDetail
+	a.detailTab = tabPR
+	a.prList = []model.PullRequestItem{
+		{Number: 1, Title: "p1", HTMLURL: "https://example.com/pr/1"},
+		{Number: 2, Title: "p2", HTMLURL: "https://example.com/pr/2"},
+		{Number: 3, Title: "p3", HTMLURL: "https://example.com/pr/3"},
+	}
+	a.issues = []model.IssueItem{
+		{Number: 1, Title: "i1", HTMLURL: "https://example.com/issue/1"},
+		{Number: 2, Title: "i2", HTMLURL: "https://example.com/issue/2"},
+		{Number: 3, Title: "i3", HTMLURL: "https://example.com/issue/3"},
+	}
+	a.detailPRIdx = 2
+	a.detailISIdx = 2
+
+	// 场景 A：列表从 3 项缩减为 1 项，应精确钳制到索引 0 且不触发越界崩溃
+	a.handleRemoteLoaded(remoteLoadedMsg{
+		repoPath: a.currentRepoPath(),
+		prs:      []model.PullRequestItem{{Number: 10, Title: "only-pr", HTMLURL: "https://example.com/pr/10"}},
+		issues:   []model.IssueItem{{Number: 20, Title: "only-issue", HTMLURL: "https://example.com/issue/20"}},
+	})
+	if a.detailPRIdx != 0 || a.detailISIdx != 0 {
+		t.Fatalf("列表缩减后索引应钳制为 0: prIdx=%d isIdx=%d", a.detailPRIdx, a.detailISIdx)
+	}
+	if got := a.detailProgressText(); !strings.Contains(got, "(1/1)") {
+		t.Fatalf("缩减后 PR 进度应为 (1/1): %q", got)
+	}
+	if _, cmdD := a.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}}); cmdD == nil {
+		t.Fatal("钳制后按 d 打开 PR Diff 不应越界且应返回命令")
+	}
+	a.screen = screenDetail
+	_, cmdPRURL := a.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'o'}})
+	if cmdPRURL == nil {
+		t.Fatal("钳制后按 o 打开 PR 链接应返回命令")
+	}
+	_ = cmdPRURL()
+
+	a.detailTab = tabIssue
+	if got := a.detailProgressText(); !strings.Contains(got, "(1/1)") {
+		t.Fatalf("缩减后 Issue 进度应为 (1/1): %q", got)
+	}
+	_, cmdIssueURL := a.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'o'}})
+	if cmdIssueURL == nil {
+		t.Fatal("钳制后按 o 打开 Issue 链接应返回命令")
+	}
+	_ = cmdIssueURL()
+	if len(opened) != 2 || opened[0] != "https://example.com/pr/10" || opened[1] != "https://example.com/issue/20" {
+		t.Fatalf("打开链接目标不符合缩减后首项: %v", opened)
+	}
+
+	// 场景 B：刷新结果为空列表时同样应归零索引
+	a.detailPRIdx = 1
+	a.detailISIdx = 1
+	a.handleRemoteLoaded(remoteLoadedMsg{repoPath: a.currentRepoPath()})
+	if a.detailPRIdx != 0 || a.detailISIdx != 0 {
+		t.Fatalf("空列表刷新后索引应归零: prIdx=%d isIdx=%d", a.detailPRIdx, a.detailISIdx)
+	}
+}
