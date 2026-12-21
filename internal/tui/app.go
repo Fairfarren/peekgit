@@ -54,8 +54,16 @@ type refreshDoneMsg struct {
 }
 
 type repoRefreshDoneMsg struct {
-	seq    int
-	status model.RepoStatus
+	seq     int
+	repoSeq int
+	status  model.RepoStatus
+}
+
+type repoRefreshReq struct {
+	seq     int
+	repoSeq int
+	name    string
+	path    string
 }
 
 type remoteLoadedMsg struct {
@@ -140,6 +148,8 @@ type App struct {
 	workspaceChecking  map[string]bool
 	selectedWsIndex    int
 	repoRefreshing     map[string]bool
+	repoPulling        map[string]bool
+	repoRefreshSeq     map[string]int
 	repoRefreshPending int
 
 	startTab                startTab
@@ -213,6 +223,8 @@ func New(cfg config.Config) *App {
 		workspaceHasUpdate: make(map[string]bool),
 		workspaceChecking:  make(map[string]bool),
 		repoRefreshing:     make(map[string]bool),
+		repoPulling:        make(map[string]bool),
+		repoRefreshSeq:     make(map[string]int),
 		startTab:           startTabWorkspace,
 		diffTree:           &DiffTree{},
 		diffFocusLeft:      true,
@@ -345,7 +357,7 @@ func (a *App) handleGitMsg(msg tea.Msg) (tea.Cmd, bool) {
 }
 
 func (a *App) handlePullDone(m pullDoneMsg) tea.Cmd {
-	a.repoRefreshing[m.repoPath] = false
+	a.repoPulling[m.repoPath] = false
 	if m.err != nil {
 		a.errText = "pull 失败: " + m.err.Error()
 	} else {
@@ -353,18 +365,24 @@ func (a *App) handlePullDone(m pullDoneMsg) tea.Cmd {
 	}
 	for _, repo := range a.repos {
 		if repo.Path == m.repoPath {
-			a.repoRefreshing[repo.Path] = true
-			a.repoRefreshPending++
-			return a.refreshRepoCmd(a.refreshSeq, repo.Name, repo.Path)
+			if !a.repoRefreshing[repo.Path] {
+				a.repoRefreshing[repo.Path] = true
+				a.repoRefreshPending++
+			}
+			a.repoRefreshSeq[repo.Path]++
+			return a.refreshRepoCmd(repoRefreshReq{
+				seq:     a.refreshSeq,
+				repoSeq: a.repoRefreshSeq[repo.Path],
+				name:    repo.Name,
+				path:    repo.Path,
+			})
 		}
 	}
 	return nil
 }
 
 func (a *App) handlePullAllDone(m pullAllDoneMsg) tea.Cmd {
-	for path := range a.repoRefreshing {
-		a.repoRefreshing[path] = false
-	}
+	clear(a.repoPulling)
 	if m.failed > 0 && m.lastErr != nil {
 		a.errText = fmt.Sprintf("pull 完成: %d 成功, %d 失败 (%s)", m.completed, m.failed, m.lastErr.Error())
 	} else {

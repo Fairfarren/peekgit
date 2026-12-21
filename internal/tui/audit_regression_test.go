@@ -919,3 +919,102 @@ func Test_审查修复_详情刷新缩减列表钳制索引防越界(t *testing.
 		t.Fatalf("空列表刷新后索引应归零: prIdx=%d isIdx=%d", a.detailPRIdx, a.detailISIdx)
 	}
 }
+
+func Test_审查修复_重叠刷新与拉取状态隔离_计数精确归零(t *testing.T) {
+	a := newTestApp()
+	a.screen = screenHome
+	a.repos = []model.RepoStatus{
+		{Name: "repo-a", Path: "/tmp/repo-a", Branch: "init"},
+		{Name: "repo-b", Path: "/tmp/repo-b", Branch: "init"},
+	}
+
+	// 1. 启动全量刷新，再在未完成前对 repo-a 执行 f pull 与 pullDone 叠加单仓刷新
+	_ = a.refreshAllCmd()
+	a.handleRefreshDone(refreshDoneMsg{
+		seq: a.refreshSeq,
+		repos: []workspace.RepoDir{
+			{Name: "repo-a", Path: "/tmp/repo-a"},
+			{Name: "repo-b", Path: "/tmp/repo-b"},
+		},
+	})
+	if a.repoRefreshPending != 2 || !a.loading {
+		t.Fatalf("全量刷新中状态异常: pending=%d loading=%v", a.repoRefreshPending, a.loading)
+	}
+
+	a.selectedIndex = 0
+	if cmdPull := a.handleHomeGitAction("f", a.repos); cmdPull == nil || !a.repoPulling["/tmp/repo-a"] || a.repoRefreshPending != 2 {
+		t.Fatalf("按 f 应仅设置 repoPulling 且不重复增加 pending: pulling=%v pending=%d", a.repoPulling["/tmp/repo-a"], a.repoRefreshPending)
+	}
+
+	cmdRepoRefresh := a.handlePullDone(pullDoneMsg{repoPath: "/tmp/repo-a"})
+	if cmdRepoRefresh == nil || a.repoPulling["/tmp/repo-a"] || a.repoRefreshPending != 2 || a.repoRefreshSeq["/tmp/repo-a"] != 1 {
+		t.Fatalf("pullDone 后叠加刷新状态异常: cmd=%v pulling=%v pending=%d seq=%d", cmdRepoRefresh != nil, a.repoPulling["/tmp/repo-a"], a.repoRefreshPending, a.repoRefreshSeq["/tmp/repo-a"])
+	}
+
+	// 被取代的旧全量刷新响应到达时必须丢弃，既不覆盖分支，也不递减 pending
+	a.handleRepoRefreshDone(repoRefreshDoneMsg{
+		seq:     a.refreshSeq,
+		repoSeq: 0,
+		status:  model.RepoStatus{Name: "repo-a", Path: "/tmp/repo-a", Branch: "stale"},
+	})
+	if a.repos[0].Branch == "stale" || !a.repoRefreshing["/tmp/repo-a"] || a.repoRefreshPending != 2 || !a.loading {
+		t.Fatalf("过期全量响应不应生效: branch=%q refreshing=%v pending=%d loading=%v", a.repos[0].Branch, a.repoRefreshing["/tmp/repo-a"], a.repoRefreshPending, a.loading)
+	}
+
+	// 最新的 pull 后单仓刷新到达，精确更新分支并递减至 1
+	a.handleRepoRefreshDone(repoRefreshDoneMsg{
+		seq:     a.refreshSeq,
+		repoSeq: 1,
+		status:  model.RepoStatus{Name: "repo-a", Path: "/tmp/repo-a", Branch: "fresh"},
+	})
+	if a.repos[0].Branch != "fresh" || a.repoRefreshing["/tmp/repo-a"] || a.repoRefreshPending != 1 || !a.loading {
+		t.Fatalf("最新单仓响应处理异常: branch=%q refreshing=%v pending=%d loading=%v", a.repos[0].Branch, a.repoRefreshing["/tmp/repo-a"], a.repoRefreshPending, a.loading)
+	}
+
+	// repo-b 到达后，pending 精确归零且 loading 关闭
+	a.handleRepoRefreshDone(repoRefreshDoneMsg{
+		seq:     a.refreshSeq,
+		repoSeq: 0,
+		status:  model.RepoStatus{Name: "repo-b", Path: "/tmp/repo-b", Branch: "ok"},
+	})
+	if a.repoRefreshPending != 0 || a.loading {
+		t.Fatalf("全部仓库完成后 pending 与 loading 应归零: pending=%d loading=%v", a.repoRefreshPending, a.loading)
+	}
+
+	// 2. 空闲状态连续两次 pullDone 重叠触发同一仓库单仓刷新（基于已有序号 1 继续递增至 3）
+	_ = a.handlePullDone(pullDoneMsg{repoPath: "/tmp/repo-a"})
+	_ = a.handlePullDone(pullDoneMsg{repoPath: "/tmp/repo-a"})
+	if a.repoRefreshPending != 1 || a.repoRefreshSeq["/tmp/repo-a"] != 3 {
+		t.Fatalf("连续重叠单仓刷新计数或序号异常: pending=%d seq=%d", a.repoRefreshPending, a.repoRefreshSeq["/tmp/repo-a"])
+	}
+	a.handleRepoRefreshDone(repoRefreshDoneMsg{
+		seq:     a.refreshSeq,
+		repoSeq: 2,
+		status:  model.RepoStatus{Name: "repo-a", Path: "/tmp/repo-a", Branch: "old-pull"},
+	})
+	if a.repoRefreshPending != 1 || !a.repoRefreshing["/tmp/repo-a"] {
+		t.Fatalf("repoSeq=2 的旧刷新应被忽略: pending=%d refreshing=%v", a.repoRefreshPending, a.repoRefreshing["/tmp/repo-a"])
+	}
+	a.handleRepoRefreshDone(repoRefreshDoneMsg{
+		seq:     a.refreshSeq,
+		repoSeq: 3,
+		status:  model.RepoStatus{Name: "repo-a", Path: "/tmp/repo-a", Branch: "latest-pull"},
+	})
+	if a.repoRefreshPending != 0 || a.repoRefreshing["/tmp/repo-a"] || a.repos[0].Branch != "latest-pull" {
+		t.Fatalf("repoSeq=3 完成后应归零状态并更新分支: pending=%d refreshing=%v branch=%q", a.repoRefreshPending, a.repoRefreshing["/tmp/repo-a"], a.repos[0].Branch)
+	}
+
+	// 3. 仅 repoPulling 状态下卡片仍显示 spinner，批量 pullAllDone 清空所有 repoPulling
+	a.repoRefreshing["/tmp/repo-a"] = false
+	a.repoPulling["/tmp/repo-a"] = true
+	if card := a.renderCard(a.repos[0], false); !strings.Contains(card, a.spinner.View()) {
+		t.Fatalf("仅 repoPulling 为 true 时卡片应展示加载动画: %q", card)
+	}
+	if cmdPullAll := a.handleHomeGitAction("F", a.repos); cmdPullAll == nil || !a.repoPulling["/tmp/repo-b"] {
+		t.Fatalf("按 F 应标记所有仓库为 repoPulling: %v", a.repoPulling)
+	}
+	_ = a.handlePullAllDone(pullAllDoneMsg{completed: 2})
+	if len(a.repoPulling) != 0 {
+		t.Fatalf("handlePullAllDone 后 repoPulling 应清空: %v", a.repoPulling)
+	}
+}

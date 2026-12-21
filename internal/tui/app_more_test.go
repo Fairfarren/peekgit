@@ -563,7 +563,7 @@ func TestAppCommandsExecution(t *testing.T) {
 	}
 
 	// refreshRepoCmd
-	cmd = a.refreshRepoCmd(1, "repo", "/tmp/nonexistent")
+	cmd = a.refreshRepoCmd(repoRefreshReq{seq: 1, name: "repo", path: "/tmp/nonexistent"})
 	if cmd != nil {
 		msg := cmd()
 		if _, ok := msg.(repoRefreshDoneMsg); !ok {
@@ -1529,7 +1529,7 @@ func TestRefreshRepoCmdViaServer(t *testing.T) {
 	}})
 	tmpGit := "/test/repo"
 
-	cmd := a.refreshRepoCmd(1, "r1", tmpGit)
+	cmd := a.refreshRepoCmd(repoRefreshReq{seq: 1, name: "r1", path: tmpGit})
 	msg := cmd().(repoRefreshDoneMsg)
 	if msg.status.PROpen == nil || *msg.status.PROpen != 1 {
 		t.Fatalf("expected PROpen=1, got %v", msg.status.PROpen)

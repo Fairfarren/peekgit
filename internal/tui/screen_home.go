@@ -86,14 +86,14 @@ func (a *App) handleHomeGitAction(key string, visible []model.RepoStatus) tea.Cm
 	switch key {
 	case "f":
 		if _, repo, ok := clampedSelectedRepo(visible, a.selectedIndex); ok {
-			a.repoRefreshing[repo.Path] = true
+			a.repoPulling[repo.Path] = true
 			return a.pullCurrentCmd(repo.Path)
 		}
 	case "F":
 		if len(a.repos) > 0 {
 			paths := make([]string, len(a.repos))
 			for i, repo := range a.repos {
-				a.repoRefreshing[repo.Path] = true
+				a.repoPulling[repo.Path] = true
 				paths[i] = repo.Path
 			}
 			return a.pullAllCmd(paths)
@@ -227,7 +227,7 @@ func (a *App) renderCard(repo model.RepoStatus, selected bool) string {
 		suffixWidth += 2
 	}
 	spinnerStr := ""
-	if a.repoRefreshing[repo.Path] {
+	if a.repoRefreshing[repo.Path] || a.repoPulling[repo.Path] {
 		sp := a.spinner.View()
 		spinnerStr = " " + sp
 		suffixWidth += 1 + lipgloss.Width(sp)
@@ -286,6 +286,7 @@ func (a *App) handleRefreshDone(m refreshDoneMsg) tea.Cmd {
 		a.loading = false
 		a.repoRefreshPending = 0
 		a.repoRefreshing = make(map[string]bool)
+		a.repoRefreshSeq = make(map[string]int)
 		a.errText = m.err.Error()
 		return nil
 	}
@@ -325,18 +326,19 @@ func (a *App) rebuildReposFromDirs(dirs []workspace.RepoDir) {
 
 func (a *App) triggerRepoRefreshes(seq int) []tea.Cmd {
 	a.repoRefreshing = make(map[string]bool, len(a.repos))
+	a.repoRefreshSeq = make(map[string]int, len(a.repos))
 	a.repoRefreshPending = 0
 	cmds := make([]tea.Cmd, 0, len(a.repos))
 	for _, repo := range a.repos {
 		a.repoRefreshing[repo.Path] = true
 		a.repoRefreshPending++
-		cmds = append(cmds, a.refreshRepoCmd(seq, repo.Name, repo.Path))
+		cmds = append(cmds, a.refreshRepoCmd(repoRefreshReq{seq: seq, name: repo.Name, path: repo.Path}))
 	}
 	return cmds
 }
 
 func (a *App) handleRepoRefreshDone(m repoRefreshDoneMsg) tea.Cmd {
-	if m.seq != a.refreshSeq {
+	if m.seq != a.refreshSeq || m.repoSeq != a.repoRefreshSeq[m.status.Path] {
 		return nil
 	}
 	a.updateRepoStatus(m.status)

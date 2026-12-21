@@ -93,6 +93,7 @@ func (a *App) refreshAllCmd() tea.Cmd {
 	seq := a.refreshSeq
 	a.loading = true
 	a.repoRefreshing = make(map[string]bool)
+	a.repoRefreshSeq = make(map[string]int)
 	a.repoRefreshPending = 0
 
 	if len(a.workspaces) == 0 || a.selectedWsIndex >= len(a.workspaces) {
@@ -124,7 +125,7 @@ func (a *App) scanWorkspaceRepos(cfg config.Config, paths []string) ([]workspace
 	return scanWorkspaceReposFn(cfg, paths)
 }
 
-func (a *App) refreshRepoCmd(seq int, name string, path string) tea.Cmd {
+func (a *App) refreshRepoCmd(req repoRefreshReq) tea.Cmd {
 	return func() tea.Msg {
 		a.refreshLimiter <- struct{}{}
 		defer func() { <-a.refreshLimiter }()
@@ -132,9 +133,9 @@ func (a *App) refreshRepoCmd(seq int, name string, path string) tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 
-		status := a.git.RefreshRepo(ctx, name, path)
+		status := a.git.RefreshRepo(ctx, req.name, req.path)
 		if a.gh.Authenticated() && status.Error != model.RepoErrNoRemote && status.Error != model.RepoErrNotARepo {
-			owner, rname, err := a.git.ParseOwnerRepoFromRemote(ctx, path)
+			owner, rname, err := a.git.ParseOwnerRepoFromRemote(ctx, req.path)
 			if err == nil {
 				prs, errPR := a.gh.ListPRs(ctx, owner, rname)
 				issues, errIssue := a.gh.ListIssues(ctx, owner, rname)
@@ -147,7 +148,7 @@ func (a *App) refreshRepoCmd(seq int, name string, path string) tea.Cmd {
 			}
 		}
 
-		return repoRefreshDoneMsg{seq: seq, status: status}
+		return repoRefreshDoneMsg{seq: req.seq, repoSeq: req.repoSeq, status: status}
 	}
 }
 
