@@ -1,12 +1,12 @@
 {
-    "version": "0.1.24",
+    "version": "0.1.25",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/Fairfarren/peekgit/releases/download/v0.1.24/peekgit_windows_x86_64.zip",
+            "url": "https://github.com/Fairfarren/peekgit/releases/download/v0.1.25/peekgit_windows_x86_64.zip",
             "bin": [
                 "peekgit.exe"
             ],
-            "hash": "9c5056c7713394b70c61ae674c2b7d35eac2cacff90222e44d15ba31008f24c9"
+            "hash": "94e2b228266c5fbf231397bfbc1aa90c8fe976ad8db42720ecd67749f654ebc7"
         }
     },
     "homepage": "https://github.com/Fairfarren/peekgit",

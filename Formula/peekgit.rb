@@ -5,21 +5,21 @@
 class Peekgit < Formula
   desc "终端里的多仓库监控面板。一次性查看 workspace 下所有 Git 仓库的分支状态、同步情况，以及 GitHub PR / Issues。"
   homepage "https://github.com/Fairfarren/peekgit"
-  version "0.1.24"
+  version "0.1.25"
   license "MIT"
 
   on_macos do
     if Hardware::CPU.intel?
-      url "https://github.com/Fairfarren/peekgit/releases/download/v0.1.24/peekgit_darwin_x86_64.tar.gz"
-      sha256 "f5e99ee17e5a48ee47edb49c8b5350ce86f1ecb27ea85a808d90688cece04db6"
+      url "https://github.com/Fairfarren/peekgit/releases/download/v0.1.25/peekgit_darwin_x86_64.tar.gz"
+      sha256 "612b80f9944e4f5a88e9a6c93d3f1df3378c89545b17f83fc3de3f5b8c7a16d5"
 
       define_method(:install) do
         bin.install "peekgit"
       end
     end
     if Hardware::CPU.arm?
-      url "https://github.com/Fairfarren/peekgit/releases/download/v0.1.24/peekgit_darwin_arm64.tar.gz"
-      sha256 "2493d7623c7cd7273bcad72b28e52eca04e4e5c760325c5e3d9227f7e81ddffb"
+      url "https://github.com/Fairfarren/peekgit/releases/download/v0.1.25/peekgit_darwin_arm64.tar.gz"
+      sha256 "771c47d2e75957cfa2f2fb2519a109abc85783b58759cf41ada5a04df1f77de0"
 
       define_method(:install) do
         bin.install "peekgit"
@@ -29,15 +29,15 @@ class Peekgit < Formula
 
   on_linux do
     if Hardware::CPU.intel? && Hardware::CPU.is_64_bit?
-      url "https://github.com/Fairfarren/peekgit/releases/download/v0.1.24/peekgit_linux_x86_64.tar.gz"
-      sha256 "a5d46ce66bf2f4e5817c84b912b19528f8bd0e568eb62def7086c35a9bf3d39d"
+      url "https://github.com/Fairfarren/peekgit/releases/download/v0.1.25/peekgit_linux_x86_64.tar.gz"
+      sha256 "24f236207a6e9196f8fa6f5518cbc60297bce31d6b6bf8d076f8db39dcdd0dc7"
       define_method(:install) do
         bin.install "peekgit"
       end
     end
     if Hardware::CPU.arm? && Hardware::CPU.is_64_bit?
-      url "https://github.com/Fairfarren/peekgit/releases/download/v0.1.24/peekgit_linux_arm64.tar.gz"
-      sha256 "8aade3191ae30bae7c38b04231cc9c9c45a33f00a175ca55de59e917d67e1af5"
+      url "https://github.com/Fairfarren/peekgit/releases/download/v0.1.25/peekgit_linux_arm64.tar.gz"
+      sha256 "e60e2349b2c12967036709e7e31c0cf6457e6304b8d0818404ff7ed2100c1d4d"
       define_method(:install) do
         bin.install "peekgit"
       end
@@ -45,6 +45,6 @@ class Peekgit < Formula
   end
 
   test do
-    system "#{bin}/peekgit --help"
+    assert_match version.to_s, shell_output("#{bin}/peekgit --version")
   end
 end
