@@ -8,6 +8,7 @@ import (
 
 func Test_全局配置_展开用户目录并保留普通路径(t *testing.T) {
 	home := filepath.Join(string(filepath.Separator), "home", "example")
+	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	original := readConfigFile

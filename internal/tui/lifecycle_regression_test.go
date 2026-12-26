@@ -52,7 +52,7 @@ func Test_初始化_按配置安排定时与工作区刷新(t *testing.T) {
 	}{
 		{"空配置", false, false, []string{"刷新间隔:5m0s", "spinner.TickMsg", "配置间隔:2s"}},
 		{"常规工作区", false, true, []string{"刷新间隔:5m0s", "spinner.TickMsg", "配置间隔:2s", "tui.workspaceCheckDoneMsg"}},
-		{"扫描工作区", true, true, []string{"刷新间隔:5m0s", "spinner.TickMsg", "tui.workspaceCheckDoneMsg", "tui.refreshDoneMsg"}},
+		{"扫描工作区", true, true, []string{"刷新间隔:5m0s", "spinner.TickMsg", "tui.refreshDoneMsg"}},
 		{"扫描空配置", true, false, []string{"刷新间隔:5m0s", "spinner.TickMsg"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -105,13 +105,13 @@ func Test_定时刷新_只在仓库页空闲时重载(t *testing.T) {
 func Test_扫描模式初始化_保留扫描计数与安全并发数(t *testing.T) {
 	stubLifecycle(t)
 	scanWorkspaceReposFn = func(config.Config, []string) ([]workspace.RepoDir, error) {
-		return []workspace.RepoDir{{Name: "a"}, {Name: "b"}}, nil
+		return []workspace.RepoDir{{Name: "a", Path: "/a"}, {Name: "b", Path: "/b"}}, nil
 	}
 
 	a := New(config.Config{NoGitHub: true, WorkspaceMode: true, Global: config.GlobalConfig{Workspaces: config.WorkspaceMap{"项目": nil}}})
 
-	if a.workspaceCounts["项目"] != 2 || cap(a.refreshLimiter) != 1 || a.matchIdx != -1 {
-		t.Fatalf("计数 = %v，并发 = %d，匹配索引 = %d", a.workspaceCounts, cap(a.refreshLimiter), a.matchIdx)
+	if a.workspaceCounts["项目"] != 2 || cap(a.refreshLimiter) != 1 {
+		t.Fatalf("计数 = %v，并发 = %d", a.workspaceCounts, cap(a.refreshLimiter))
 	}
 }
 
@@ -198,18 +198,13 @@ func Test_无工作区按回车_保持工作区页面(t *testing.T) {
 }
 
 func Test_空输入退格_不改变输入(t *testing.T) {
-	for _, search := range []bool{false, true} {
-		t.Run(fmt.Sprint(search), func(t *testing.T) {
-			a := fixtureApp()
-			a.searchMode = search
-			a.filterMode = !search
+	a := fixtureApp()
+	a.filterMode = true
 
-			a.Update(tea.KeyMsg{Type: tea.KeyBackspace})
+	a.Update(tea.KeyMsg{Type: tea.KeyBackspace})
 
-			if a.searchInput != "" || a.filterText != "" {
-				t.Fatalf("搜索 = %q，过滤 = %q", a.searchInput, a.filterText)
-			}
-		})
+	if a.filterText != "" {
+		t.Fatalf("过滤 = %q", a.filterText)
 	}
 }
 

@@ -256,7 +256,7 @@ func TestComposeWithFooter(t *testing.T) {
 	bodyLines := []string{"line1", "line2"}
 	footer := "help text"
 
-	result := composeWithFooter(5, bodyLines, footer)
+	result := composeWithFooter(80, 5, bodyLines, footer)
 	if result == "" {
 		t.Fatalf("expected non-empty result")
 	}
@@ -281,18 +281,9 @@ func TestViewDiffWithFileTree(t *testing.T) {
 	a.height = 30
 
 	// 设置 diff 树
-	a.diffTree = &DiffTree{
-		Files: []FileDiff{
-			{Path: "file1.go", IsNew: true, Content: "+line1\n+line2"},
-		},
-	}
-	a.diffTree.Tree = &DiffNode{
-		Name:  "",
-		IsDir: true,
-		Children: []*DiffNode{
-			{Name: "file1.go", IsDir: false, File: &a.diffTree.Files[0]},
-		},
-	}
+	a.diffTree = BuildDiffTree([]FileDiff{
+		{Path: "file1.go", IsNew: true, Content: "+line1\n+line2"},
+	})
 	a.diffFileIdx = 0
 	a.diffContent = "+line1\n+line2"
 	a.diffViewport.SetContent(a.diffContent)

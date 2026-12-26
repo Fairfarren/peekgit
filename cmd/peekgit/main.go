@@ -19,7 +19,7 @@ var (
 )
 
 var runProgram = func(model tea.Model, opts ...tea.ProgramOption) error {
-	allOpts := append([]tea.ProgramOption{tea.WithAltScreen()}, opts...)
+	allOpts := append([]tea.ProgramOption{tea.WithAltScreen(), tea.WithMouseCellMotion()}, opts...)
 	p := tea.NewProgram(model, allOpts...)
 	_, err := p.Run()
 	return err
@@ -28,12 +28,12 @@ var runProgram = func(model tea.Model, opts ...tea.ProgramOption) error {
 var osExit = os.Exit
 
 func main() {
-	code := run(os.Args[1:], os.Stderr)
+	code := run(os.Args[1:], os.Stdout, os.Stderr)
 	osExit(code)
 }
 
-func run(args []string, errOut io.Writer) int {
-	cfg, err := config.Parse(args)
+func run(args []string, out, errOut io.Writer) int {
+	cfg, err := config.ParseWithOutput(args, errOut)
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -43,7 +43,7 @@ func run(args []string, errOut io.Writer) int {
 	}
 
 	if cfg.ShowVersion {
-		fmt.Printf("peekgit version %s (commit: %s, date: %s)\n", version, commit, date)
+		fmt.Fprintf(out, "peekgit version %s (commit: %s, date: %s)\n", version, commit, date)
 		return 0
 	}
 

@@ -9,7 +9,6 @@ import (
 	"github.com/Fairfarren/peekgit/internal/config"
 	"github.com/Fairfarren/peekgit/internal/model"
 	"github.com/charmbracelet/bubbles/spinner"
-	tea "github.com/charmbracelet/bubbletea"
 )
 
 func TestFilteredRepos(t *testing.T) {
@@ -44,33 +43,6 @@ func TestUpdateSpinnerTick(t *testing.T) {
 	}
 	if a.spinner.View() == "" {
 		t.Fatalf("spinner view should not be empty")
-	}
-}
-
-func TestUpdateSearchInput(t *testing.T) {
-	a := New(config.Config{Global: config.GlobalConfig{Workspaces: map[string][]string{"default": {"/tmp"}}}, IntervalSec: 300, Concurrency: 1, NoGitHub: true})
-	a.searchMode = true
-
-	_, _ = a.updateSearchInput(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'t'}})
-	_, _ = a.updateSearchInput(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'e'}})
-	_, _ = a.updateSearchInput(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
-	_, _ = a.updateSearchInput(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'t'}})
-
-	if a.searchInput != "test" {
-		t.Fatalf("expected searchInput 'test', got '%s'", a.searchInput)
-	}
-
-	_, _ = a.updateSearchInput(tea.KeyMsg{Type: tea.KeyBackspace})
-	if a.searchInput != "tes" {
-		t.Fatalf("expected searchInput 'tes', got '%s'", a.searchInput)
-	}
-
-	_, _ = a.updateSearchInput(tea.KeyMsg{Type: tea.KeyEnter})
-	if a.searchMode {
-		t.Fatalf("expected searchMode to be false after enter")
-	}
-	if a.diffSearch != "tes" {
-		t.Fatalf("expected diffSearch 'tes', got '%s'", a.diffSearch)
 	}
 }
 
@@ -114,44 +86,44 @@ func TestWorkspaceModeStartsOnHomeAndInitRefreshes(t *testing.T) {
 
 func TestFormatRelativeTime(t *testing.T) {
 	now := time.Now()
-	if got := formatRelativeTime(now.Add(5*time.Second), now); got != "just now" {
-		t.Errorf("got %q, want just now", got)
+	if got := formatRelativeTime(now.Add(5*time.Second), now); got != "刚刚" {
+		t.Errorf("got %q, want 刚刚", got)
 	}
 	if got := formatRelativeTime(time.Time{}, now); got != "-" {
 		t.Errorf("got %q, want -", got)
 	}
-	if got := formatRelativeTime(now.Add(-30*time.Second), now); got != "just now" {
-		t.Errorf("got %q, want just now", got)
+	if got := formatRelativeTime(now.Add(-30*time.Second), now); got != "刚刚" {
+		t.Errorf("got %q, want 刚刚", got)
 	}
-	if got := formatRelativeTime(now.Add(-time.Minute), now); got != "about 1 minute ago" {
-		t.Errorf("got %q, want about 1 minute ago", got)
+	if got := formatRelativeTime(now.Add(-time.Minute), now); got != "1分钟前" {
+		t.Errorf("got %q, want 1分钟前", got)
 	}
-	if got := formatRelativeTime(now.Add(-5*time.Minute), now); got != "about 5 minutes ago" {
-		t.Errorf("got %q, want about 5 minutes ago", got)
+	if got := formatRelativeTime(now.Add(-5*time.Minute), now); got != "5分钟前" {
+		t.Errorf("got %q, want 5分钟前", got)
 	}
-	if got := formatRelativeTime(now.Add(-time.Hour), now); got != "about 1 hour ago" {
-		t.Errorf("got %q, want about 1 hour ago", got)
+	if got := formatRelativeTime(now.Add(-time.Hour), now); got != "1小时前" {
+		t.Errorf("got %q, want 1小时前", got)
 	}
-	if got := formatRelativeTime(now.Add(-3*time.Hour), now); got != "about 3 hours ago" {
-		t.Errorf("got %q, want about 3 hours ago", got)
+	if got := formatRelativeTime(now.Add(-3*time.Hour), now); got != "3小时前" {
+		t.Errorf("got %q, want 3小时前", got)
 	}
-	if got := formatRelativeTime(now.Add(-24*time.Hour), now); got != "about 1 day ago" {
-		t.Errorf("got %q, want about 1 day ago", got)
+	if got := formatRelativeTime(now.Add(-24*time.Hour), now); got != "1天前" {
+		t.Errorf("got %q, want 1天前", got)
 	}
-	if got := formatRelativeTime(now.Add(-4*24*time.Hour), now); got != "about 4 days ago" {
-		t.Errorf("got %q, want about 4 days ago", got)
+	if got := formatRelativeTime(now.Add(-4*24*time.Hour), now); got != "4天前" {
+		t.Errorf("got %q, want 4天前", got)
 	}
-	if got := formatRelativeTime(now.Add(-35*24*time.Hour), now); got != "about 1 month ago" {
-		t.Errorf("got %q, want about 1 month ago", got)
+	if got := formatRelativeTime(now.Add(-35*24*time.Hour), now); got != "1个月前" {
+		t.Errorf("got %q, want 1个月前", got)
 	}
-	if got := formatRelativeTime(now.Add(-70*24*time.Hour), now); got != "about 2 months ago" {
-		t.Errorf("got %q, want about 2 months ago", got)
+	if got := formatRelativeTime(now.Add(-70*24*time.Hour), now); got != "2个月前" {
+		t.Errorf("got %q, want 2个月前", got)
 	}
-	if got := formatRelativeTime(now.Add(-400*24*time.Hour), now); got != "about 1 year ago" {
-		t.Errorf("got %q, want about 1 year ago", got)
+	if got := formatRelativeTime(now.Add(-400*24*time.Hour), now); got != "1年前" {
+		t.Errorf("got %q, want 1年前", got)
 	}
-	if got := formatRelativeTime(now.Add(-800*24*time.Hour), now); got != "about 2 years ago" {
-		t.Errorf("got %q, want about 2 years ago", got)
+	if got := formatRelativeTime(now.Add(-800*24*time.Hour), now); got != "2年前" {
+		t.Errorf("got %q, want 2年前", got)
 	}
 }
 
@@ -162,10 +134,10 @@ func Test_相对时间_跨单位边界与未来时间(t *testing.T) {
 		offset time.Duration
 		want   string
 	}{
-		{"整月", -30 * 24 * time.Hour, "about 1 month ago"},
-		{"整年", -365 * 24 * time.Hour, "about 1 year ago"},
-		{"未来五分钟", 5 * time.Minute, "about 5 minutes ago"},
-		{"恰好现在", 0, "just now"},
+		{"整月", -30 * 24 * time.Hour, "1个月前"},
+		{"整年", -365 * 24 * time.Hour, "1年前"},
+		{"未来五分钟", 5 * time.Minute, "5分钟前"},
+		{"恰好现在", 0, "刚刚"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := formatRelativeTime(now.Add(tc.offset), now)
@@ -202,14 +174,14 @@ func Test_表格宽度_逐步压缩辅助列(t *testing.T) {
 		name                              string
 		width, id, title, labels, updated int
 	}{
-		{"完整", 62, 4, 20, 12, 20}, {"缩标签", 60, 4, 20, 10, 20}, {"再缩时间", 56, 4, 20, 8, 18},
-		{"最窄", 40, 4, 10, 8, 16}, {"大编号", 64, 8, 20, 10, 20},
+		{"完整", 58, 4, 20, 16, 12}, {"缩标签", 52, 4, 20, 10, 12}, {"再缩时间", 50, 4, 20, 10, 10},
+		{"最窄", 40, 4, 10, 10, 10}, {"大编号", 58, 8, 20, 12, 12},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			title, labels, updated := issueTableColumnWidths(tc.width, tc.id)
 
 			if title != tc.title || labels != tc.labels || updated != tc.updated {
-				t.Fatalf("列宽 = %d/%d/%d", title, labels, updated)
+				t.Fatalf("列宽 = %d/%d/%d，期望 %d/%d/%d", title, labels, updated, tc.title, tc.labels, tc.updated)
 			}
 		})
 	}

@@ -12,7 +12,7 @@
 
 建议通过以下方式私下报告：
 
-1. 在仓库中创建安全相关 Issue（避免贴出可利用细节）
+1. 前往仓库页面的 **Security -> Advisories -> Report a vulnerability**（GitHub Private Vulnerability Reporting）提交私密安全报告
 2. 在描述中提供：
    - 漏洞类型与影响面
    - 复现步骤

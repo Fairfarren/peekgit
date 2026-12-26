@@ -61,21 +61,6 @@ func TestBuildDiffTree(t *testing.T) {
 	}
 }
 
-func TestGetFileContent(t *testing.T) {
-	dt := &DiffTree{
-		Files: []FileDiff{
-			{Path: "test.go", Content: "hello"},
-		},
-	}
-
-	if dt.GetFileContent("test.go") != "hello" {
-		t.Fatalf("expected hello")
-	}
-	if dt.GetFileContent("nonexistent") != "" {
-		t.Fatalf("expected empty")
-	}
-}
-
 func TestParseDiffExtended(t *testing.T) {
 	raw := `diff --git a/deleted.go b/dev/null
 deleted file mode 100644
@@ -162,5 +147,25 @@ func Test_按索引读取文件_等于文件数时返回空(t *testing.T) {
 
 	if got != nil {
 		t.Fatalf("越界文件 = %+v", got)
+	}
+}
+
+func Test_按索引读取文件_遵循树排序而非原始切片顺序(t *testing.T) {
+	tree := BuildDiffTree([]FileDiff{
+		{Path: "z.go", Content: "root-z"},
+		{Path: "dir/a.go", Content: "dir-a"},
+	})
+
+	first := tree.GetFileByIndex(0)
+	if first == nil || first.Path != "dir/a.go" {
+		t.Fatalf("目录应优先于根文件，期望 dir/a.go，实际 = %+v", first)
+	}
+
+	short := &DiffTree{
+		Files:    []FileDiff{{Path: "a.go"}, {Path: "b.go"}},
+		FileList: []string{"a.go"},
+	}
+	if got := short.GetFileByIndex(1); got != nil {
+		t.Fatalf("索引等于 FileList 长度时应返回 nil，实际 = %+v", got)
 	}
 }

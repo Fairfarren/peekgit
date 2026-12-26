@@ -43,3 +43,15 @@ func (c *TTLCache[T]) Set(key string, value T, now time.Time) {
 		expiresAt: now.Add(c.ttl),
 	}
 }
+
+func (c *TTLCache[T]) Delete(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.items, key)
+}
+
+func (c *TTLCache[T]) Clear() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	clear(c.items)
+}

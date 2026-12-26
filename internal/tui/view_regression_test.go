@@ -3,7 +3,9 @@ package tui
 import (
 	"embed"
 	"encoding/json"
+	"flag"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -20,6 +22,8 @@ import (
 //
 //go:embed testdata/views/*.golden
 var viewFixtures embed.FS
+
+var updateGolden = flag.Bool("update", false, "更新终端输出基准文件")
 
 func fixtureApp() *App {
 	a := New(config.Config{NoGitHub: true, IntervalSec: 300, Concurrency: 1})
@@ -102,6 +106,16 @@ func Test_页面输出_保持布局选择与滚动内容(t *testing.T) {
 				got := a.View()
 
 				path := "testdata/views/" + name + ".golden"
+				if *updateGolden {
+					data, marshalErr := json.MarshalIndent(strings.Split(got, "\n"), "", "  ")
+					if marshalErr != nil {
+						t.Fatal(marshalErr)
+					}
+					if writeErr := os.WriteFile(path, append(data, '\n'), 0o600); writeErr != nil {
+						t.Fatal(writeErr)
+					}
+					return
+				}
 				want, err := viewFixtures.ReadFile(path)
 				if err != nil {
 					t.Fatal(err)

@@ -13,7 +13,14 @@ permissions:
 jobs:
   # 1. 自动 patch 版本打 Tag - 当推送到 master 分支时触发
   auto-patch-tag:
-    if: github.ref == 'refs/heads/master' && !startsWith(github.event.head_commit.message, 'chore(release):') && !startsWith(github.event.head_commit.message, 'Merge pull request')
+    if: >-
+      github.ref == 'refs/heads/master' &&
+      !startsWith(github.event.head_commit.message, 'chore(release):') &&
+      !startsWith(github.event.head_commit.message, 'Merge pull request') &&
+      !startsWith(github.event.head_commit.message, 'docs:') &&
+      !startsWith(github.event.head_commit.message, 'ci:') &&
+      !startsWith(github.event.head_commit.message, 'test:') &&
+      !startsWith(github.event.head_commit.message, 'chore:')
     runs-on: ubuntu-latest
     steps:
       - name: Generate App Token
@@ -29,6 +36,14 @@ jobs:
           fetch-depth: 0
           # 这里使用 App Token 检出，后续推送的 tag 会带有 App 权限，从而能够正常触发下方的 release 工作流
           token: ${{ steps.app-token.outputs.token }}
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.4'
+
+      - name: Run checks before tagging
+        run: make check
 
       - name: Get current version and create new patch version
         id: get-version
@@ -79,7 +94,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: stable
+          go-version: '1.26.4'
 
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@v6
@@ -101,7 +116,11 @@ jobs:
           git config --global user.email 'github-actions[bot]@users.noreply.github.com'
 
           git add Formula/peekgit.rb scoop/peekgit.json
-          git commit -m "chore(release): update brew formula and scoop manifest [skip ci]" || echo "No changes to commit"
-
-          # 推送到 master 分支
-          git push origin HEAD:master
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(release): update brew formula and scoop manifest [skip ci]"
+            git fetch origin master
+            git rebase origin/master
+            git push origin HEAD:master
+          else
+            echo "No changes to commit"
+          fi

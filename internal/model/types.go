@@ -20,11 +20,8 @@ type RepoError string
 const (
 	RepoErrNone     RepoError = ""
 	RepoErrFetch    RepoError = "fetch"
-	RepoErrAuth     RepoError = "auth"
 	RepoErrNoRemote RepoError = "no-remote"
 	RepoErrNotARepo RepoError = "not-a-repo"
-	RepoErrUpstream RepoError = "no-upstream"
-	RepoErrUnknown  RepoError = "unknown"
 )
 
 type RepoStatus struct {
@@ -42,26 +39,15 @@ type RepoStatus struct {
 	UpdatedAt time.Time
 }
 
-type BranchInfo struct {
-	Name       string
-	Upstream   string
-	Ahead      int
-	Behind     int
-	Current    bool
-	Dirty      bool
-	SyncSymbol string
-}
-
 type PullRequestItem struct {
-	Number      int
-	Title       string
-	Author      string
-	HeadBranch  string
-	BaseBranch  string
-	UpdatedAt   time.Time
-	Draft       bool
-	HTMLURL     string
-	DiffContent string
+	Number     int
+	Title      string
+	Author     string
+	HeadBranch string
+	BaseBranch string
+	UpdatedAt  time.Time
+	Draft      bool
+	HTMLURL    string
 }
 
 type IssueItem struct {
